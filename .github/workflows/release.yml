@@ -1,0 +1,97 @@
+name: Build and Release GFL2 Animation Importer
+
+on:
+  push:
+    branches: ['main', 'master']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gfl2-ai-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      filename: ${{ steps.package.outputs.filename }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and run automated tests
+        shell: pwsh
+        run: |
+          .\build.ps1 -Test -CI -OutputDirectory dist
+
+      - name: Package release archive
+        id: package
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath version.txt -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version.txt: $version" }
+
+          foreach ($pattern in @('self-test.txt', 'command.ini', '*.exp', '*.lib', '*.pdb')) {
+            Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path dist $pattern)
+          }
+
+          $filename = "GFL2-Animation-Importer-v${version}-win-x64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $filename
+          if (Test-Path $archive) { Remove-Item -Force $archive }
+          Compress-Archive -Path "dist\*" -DestinationPath $archive -CompressionLevel Optimal
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "filename=$filename" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.filename }}
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: gfl2-ai-publish-${{ needs.build.outputs.version }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      FILENAME: ${{ needs.build.outputs.filename }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.filename }}
+          path: package
+
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          releases=$(gh api --paginate "repos/${GH_REPO}/releases" --jq '.[].tag_name' || true)
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "Release $tag already exists; skipping overwrite. Build archive remains in Actions artifacts."
+            exit 0
+          fi
+
+          gh release create "$tag" "package/${FILENAME}" \
+            --target "$COMMIT" \
+            --title "GFL2 Animation Importer v${VERSION}" \
+            --notes "Automated Windows x64 standalone build (zero .NET dependency) for GFL2 Animation Importer v${VERSION} (commit ${COMMIT})."

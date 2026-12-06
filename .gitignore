@@ -1,0 +1,6 @@
+build/
+dist/
+artifacts/
+artifacts-*/
+**/bin/
+**/obj/

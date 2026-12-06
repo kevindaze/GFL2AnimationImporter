@@ -1,0 +1,136 @@
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include "../native/pose_math.h"
+#include "../native/bone_settings.h"
+#include "../native/animation_clip.h"
+#include "../native/paired_presets.h"
+#include "../native/free_camera.h"
+#include "../native/external_models.h"
+#include "../native/character_roster.h"
+
+int main() {
+    // 1. GFL2 bone grouping & 9-DOF settings
+    assert(GflBones::Group("@root") == "人物根節點");
+    assert(GflBones::Group("Root_M") == "腰／脊椎／骨架根");
+    assert(GflBones::Group("Shoulder_L") == "手臂／手腕");
+    assert(GflBones::Group("Elbow_R") == "手臂／手腕");
+    assert(GflBones::Group("Wrist_L") == "手臂／手腕");
+    assert(GflBones::Group("IndexFinger1_L") == "手指");
+    assert(GflBones::Group("Hip_L") == "腿／腳");
+    assert(GflBones::Group("Knee_R") == "腿／腳");
+    assert(GflBones::Group("Ankle_L") == "腿／腳");
+    assert(GflBones::Group("Head_M") == "頭／頸／臉");
+    assert(GflBones::Group("hair_Jnt1") == "頭髮／服裝／配件");
+
+    GflBones::Settings bs;
+    assert(bs.Set("@root", {10.f, -5.f, 20.f, 0.f, 90.f, 0.f, 1.f, 1.f, 1.f}));
+    assert(!bs.Set("Shoulder_L", {999.f, 0, 0, 0, 0, 0, 1, 1, 1})); // out of range
+    GflBones::Settings bs2;
+    assert(bs2.Read(bs.Encode()));
+    assert(bs2.Get("@root")[4] == 90.f);
+
+    // 2. Animation clip encode / read / sample / slice
+    GflAnim::Clip clip;
+    clip.id = "test_clip";
+    clip.name = "Test Motion";
+    clip.targetCharacter = "GrozaSR01(Clone)";
+    clip.duration = 2.0f;
+    GflAnim::Track tr;
+    tr.bone = "Shoulder_L";
+    tr.bonePath = "root/Root_M/Spine1_M/Spine2_M/Chest_M/Scapula_L/Shoulder_L";
+    tr.keys.push_back({0.0f, {0, 0, 0, 1}, Vec{0, 0, 0}});
+    tr.keys.push_back({1.0f, EulerDegrees(0, 90, 0), Vec{0, 1, 0}});
+    tr.keys.push_back({2.0f, {0, 0, 0, 1}, Vec{0, 0, 0}});
+    clip.tracks.push_back(tr);
+
+    GflAnim::Clip parsed;
+    assert(parsed.Read(clip.Encode()));
+    assert(parsed.tracks.size() == 1);
+    auto midPos = parsed.tracks[0].SamplePosition(0.5f);
+    assert(midPos.has_value() && std::abs(midPos->y - 0.5f) < 1e-4f);
+
+    auto slicedJson = GflAnim::Slice(parsed, 0.5f, 1.5f, "sliced_1", "Sliced");
+    GflAnim::Clip sliced;
+    assert(sliced.Read(slicedJson));
+    assert(std::abs(sliced.duration - 1.0f) < 1e-4f);
+
+    // 3. Paired presets & Numpad 1-9 slots
+    GflPresets::Library lib;
+    GflPresets::Calibration cal;
+    cal.target = "GrozaSR01(Clone)";
+    cal.animation = "clip:test_clip";
+    cal.bones = bs;
+    std::string pid = lib.Create(cal, "Groza Wave");
+    assert(!pid.empty());
+    assert(lib.Rename(pid, "Groza Wave v2"));
+    lib.slots[0] = {true, pid};
+
+    GflPresets::Library lib2;
+    assert(lib2.Read(lib.Encode()));
+    assert(lib2.pairs.size() == 1 && lib2.pairs[0].name == "Groza Wave v2");
+    GflPresets::Calibration resolved;
+    assert(lib2.Resolve(pid, "OtherDoll(Clone)", resolved));
+    assert(resolved.target == "OtherDoll(Clone)");
+    assert(lib2.Delete(pid));
+    assert(!lib2.slots[0].enabled);
+
+    // 4. Free camera math
+    GflFreeCamera::View cam;
+    assert(cam.Capture({0, 1.5f, -3.f}, {0, 0, 0, 1}));
+    cam.Step(0.05f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f);
+    assert(cam.position.z > -3.f);
+    assert(GflFreeCamera::ValidHotkey(VK_F9));
+    assert(GflFreeCamera::ValidHotkey('X'));
+    assert(!GflFreeCamera::ValidHotkey('W'));
+
+    // 5. Character roster & whitelist (including Leva & Florence)
+    assert(GflRoster::CanonicalId("GrozaSR01(Clone)") == "GrozaSR01");
+    assert(GflRoster::DisplayName("GrozaSR01(Clone)").find("閃電") != std::string::npos);
+    assert(GflRoster::DisplayName("LevaSSR01(Clone)").find("萊婭") != std::string::npos);
+    assert(GflRoster::DisplayName("FlorenceSSR01(Clone)").find("芙洛倫") != std::string::npos);
+    assert(GflRoster::BaseCharacterKey("LevaSSR0102") == "Leva");
+    assert(GflRoster::SkinLabel("LevaSSR01").find("原始") != std::string::npos);
+    assert(GflRoster::SkinLabel("LevaSSR0102").find("02") != std::string::npos);
+    assert(GflRoster::Md5Utf16DashHex(GflRoster::CharacterPrefabPath("GrozaSR01")) ==
+           "A6-21-42-69-60-0F-CC-9E-EF-E8-55-E7-00-11-63-17");
+    assert(GflRoster::Md5Utf16DashHex(GflRoster::CharacterPrefabPath("LevaSSR01")) ==
+           "15-73-A6-FD-35-E8-3A-F6-C4-29-BE-F5-3A-8A-A4-9B");
+    GflRoster::Whitelist wl;
+    wl.RegisterDiscovered("CharolicSR01(Clone)");
+    assert(wl.Allows("CharolicSR01"));
+    wl.Toggle("Charolic");
+    assert(!wl.Allows("CharolicSR01"));
+    GflRoster::Whitelist wl2;
+    assert(wl2.Read(wl.Encode()));
+    assert(!wl2.Allows("CharolicSR01"));
+    assert(wl2.Allows("GrozaSR01"));
+
+    // 6. DollMI / 3DMigoto External Models scanner & bridge
+    namespace fs = std::filesystem;
+    fs::path tmpMods = fs::temp_directory_path() / L"gfl2_ext_mod_test";
+    fs::remove_all(tmpMods);
+    fs::create_directories(tmpMods / L"TestOutfit");
+    {
+        std::ofstream f(tmpMods / L"TestOutfit" / L"mod.ini", std::ios::binary);
+        f << "namespace = TestOutfit\n[Constants]\n; Coat toggle\nglobal persist $coat = 1\n[Present]\nif $coat == 0\nendif\n";
+    }
+    auto scan = GflExternalModels::ScanModsFolder(tmpMods);
+    assert(scan.mods.size() == 1);
+    assert(scan.mods[0].enabled);
+    assert(scan.mods[0].controls.size() == 1);
+    assert(scan.mods[0].controls[0].binding == "$coat");
+    assert(scan.mods[0].controls[0].low == 0.f && scan.mods[0].controls[0].high == 1.f);
+    scan.mods[0].controls[0].value = 0.f;
+    scan.mods[0].controls[0].dirty = true;
+    std::string bridgeErr;
+    assert(GflExternalModels::WriteControlBridge(scan, bridgeErr));
+    assert(fs::is_regular_file(tmpMods / GflExternalModels::BridgeFileName));
+    assert(GflExternalModels::ToggleModEnabled(scan.mods[0], bridgeErr));
+    assert(!scan.mods[0].enabled);
+    assert(scan.mods[0].folderName == "DISABLED_TestOutfit");
+    fs::remove_all(tmpMods);
+
+    std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist, external models)\n";
+    return 0;
+}
