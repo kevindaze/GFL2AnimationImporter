@@ -76,14 +76,12 @@ New-Item -ItemType Directory -Force (Join-Path $OutputDirectory 'Mods') | Out-Nu
 Copy-Item -Force -Path 'native\third_party\dollmi\*' -Destination $OutputDirectory
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $OutputDirectory 'runtime\dollmi')
 
-# 6. Copy local Ryu MMD master model if present on developer machine (skipped in CI)
-if (-not $CI) {
-    $localRyu = 'G:\Project\GFL2-mod\gfl2-resource\model\[MOD] man Ryu ~ to ~ (naked)'
-    if (Test-Path -LiteralPath $localRyu) {
-        $ryuOut = Join-Path $OutputDirectory 'models\ryu'
-        New-Item -ItemType Directory -Force $ryuOut | Out-Null
-        Copy-Item -Force -LiteralPath (Get-ChildItem -LiteralPath $localRyu -File | ForEach-Object { $_.FullName }) -Destination $ryuOut
-    }
+# 6. Bundle Ryu MMD master model into release output (both local and CI builds)
+$bundledRyu = Join-Path $PSScriptRoot 'models\ryu'
+if (Test-Path -LiteralPath $bundledRyu) {
+    $ryuOut = Join-Path $OutputDirectory 'models\ryu'
+    New-Item -ItemType Directory -Force $ryuOut | Out-Null
+    Copy-Item -Force -LiteralPath (Get-ChildItem -LiteralPath $bundledRyu -File | ForEach-Object { $_.FullName }) -Destination $ryuOut
 }
 
 if ($Test) {

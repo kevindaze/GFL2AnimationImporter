@@ -33,7 +33,7 @@ gfl2-animation-importer/
 ├── d3dx.ini                   # 3DMigoto 設定檔（Hunting 鍵已改為 F11）
 ├── Mods/                      # 放置 3DMigoto / DollMI 外型 Mod 的資料夾
 └── models/
-    └── ryu/                   # （選用）放置主控 Ryu MMD .pmx 與貼圖檔
+    └── ryu/                   # 內建主控 Ryu MMD 模型與貼圖檔（開箱即用）
 ```
 
 > **注意**：3DMigoto 安全限制要求 `Mods\` 必須與 `d3d11.dll`、`d3dx.ini` 位於同一層目錄，請勿任意移動 `Mods\` 位置。
@@ -43,12 +43,11 @@ gfl2-animation-importer/
 ## 快速開始
 
 1. **準備外型 Mod（選用）**：將下載的 3DMigoto／DollMI 角色 Mod 資料夾放入 `Mods\`（若 Mod 有共用貼圖設定如 `Texture.ini`，請一併放入 `Mods\`）。
-2. **準備主控模型（選用）**：若要使用雙人互動主控角色，將 `.pmx` 模型檔與貼圖放入 `models\ryu\`。
-3. **以系統管理員身分執行** `GFL2.Launcher.exe`。
-4. 依啟動器介面步驟操作：
+2. **以系統管理員身分執行** `GFL2.Launcher.exe`（主控模型 `models\ryu\` 已內建，開箱即可直接生成）。
+3. 依啟動器介面步驟操作：
    - **步驟 1**：選擇遊戲路徑並啟動遊戲（若 `Mods\` 內有 Mod，啟動器會自動檢查並啟用 `globalgamemanagers` 的 `gpuSkinning`，原始檔自動備份至 `data\backups\globalgamemanagers.orig`）。
    - **步驟 2**：登入遊戲並進入主畫面、整備室或休息室後，點選「連接遊戲」。
-5. 連接成功後，在遊戲內按 **`Num0`** 即可開啟或隱藏懸浮控制面板（右上角可切換繁體中文／English）。
+4. 連接成功後，在遊戲內按 **`Num0`** 即可開啟或隱藏懸浮控制面板（右上角可切換繁體中文／English）。
 
 > 模組 DLL 不支援行程內熱替換；每次更新版本請先完整關閉遊戲與舊啟動器，再開啟新版本。
 
