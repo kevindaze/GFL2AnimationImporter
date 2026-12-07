@@ -214,15 +214,23 @@ struct Api {
     }
 } api;
 
+fs::path LogsDir() {
+    auto dir = home / L"logs";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
 void Log(const std::string& s) {
     std::lock_guard<std::recursive_mutex> guard(outputMutex);
-    std::ofstream f(home / L"runtime.log", std::ios::app);
+    std::ofstream f(LogsDir() / L"runtime.log", std::ios::app);
     f << GetTickCount64() << " " << s << std::endl;
 }
 
 void WriteFile(const wchar_t* name, const std::string& text) {
     std::lock_guard<std::recursive_mutex> guard(outputMutex);
-    auto path = home / name;
+    std::wstring_view nv(name ? name : L"");
+    auto path = nv.ends_with(L".txt") ? (LogsDir() / name) : (home / name);
     auto tmp = path;
     tmp += L".tmp";
     {

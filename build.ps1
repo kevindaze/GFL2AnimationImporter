@@ -20,6 +20,13 @@ foreach ($line in $devEnv) {
 
 New-Item -ItemType Directory -Force build, $OutputDirectory | Out-Null
 
+# Generate version header (avoids PowerShell 5.1 vs pwsh 7 quote-escaping differences on /D macros)
+Set-Content -LiteralPath 'build\version_info.h' -Encoding UTF8 -Value @(
+    '#pragma once'
+    "#define GFL2_VERSION `"$version`""
+    "#define GFL2_VERSION_W L`"$version`""
+)
+
 # 1. MinHook C sources
 $cfiles = @(
     'native\third_party\minhook\src\buffer.c',
@@ -33,7 +40,7 @@ if ($LASTEXITCODE) { throw 'MinHook 編譯失敗' }
 # 2. Runtime DLL (IL2CPP runtime + Win32 in-game overlay panel)
 & cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /I native /I native\third_party /Fo:build\overlay_panel.obj native\overlay_panel.cpp
 if ($LASTEXITCODE) { throw '遊戲內面板編譯失敗' }
-& cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 "/DGFL2_VERSION=\`"$version\`"" /I native /I native\third_party /Fo:build\runtime.obj native\runtime.cpp
+& cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /I build /FIversion_info.h /I native /I native\third_party /Fo:build\runtime.obj native\runtime.cpp
 if ($LASTEXITCODE) { throw '模組編譯失敗' }
 & link.exe /nologo /DLL "/OUT:$OutputDirectory\GFL2.LoungePose.dll" build\runtime.obj build\overlay_panel.obj build\buffer.obj build\hook.obj build\trampoline.obj build\hde64.obj kernel32.lib user32.lib gdi32.lib comdlg32.lib dbghelp.lib
 if ($LASTEXITCODE) { throw '模組連結失敗' }
@@ -47,7 +54,7 @@ if ($LASTEXITCODE) { throw 'VMD/FBX 轉換器編譯失敗' }
 if ($LASTEXITCODE) { throw 'VMD/FBX 轉換器連結失敗' }
 
 # 4. Native Standalone Win32 Launcher (zero .NET dependency!)
-& cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 "/DGFL2_VERSION_W=L\`"$version\`"" /Fo:build\launcher.obj native\launcher.cpp
+& cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /I build /FIversion_info.h /Fo:build\launcher.obj native\launcher.cpp
 if ($LASTEXITCODE) { throw '啟動器編譯失敗' }
 & link.exe /nologo /SUBSYSTEM:WINDOWS "/OUT:$OutputDirectory\GFL2.Launcher.exe" build\launcher.obj kernel32.lib user32.lib gdi32.lib comdlg32.lib shell32.lib advapi32.lib bcrypt.lib psapi.lib
 if ($LASTEXITCODE) { throw '啟動器連結失敗' }
