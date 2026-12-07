@@ -1,8 +1,8 @@
 # GFL2 Animation Importer（少女前線 2 動畫匯入與角色互動工具）
 
-> 版本：**v1.0.0** ｜ 平台：**Windows x64**（純原生 C++20 獨立執行檔，無需安裝 .NET）
+> 版本：**v1.0.2** ｜ 平台：**Windows x64**（純原生 C++20 獨立執行檔，無需安裝 .NET）
 
-本工具為《少女前線 2：追放》（`GF2_Exilium.exe`）專用的原生動畫匯入與角色展示輔助模組，支援在遊戲內匯入 `.vmd`／`.fbx` 動作、雙人互動配對、直接從遊戲磁碟生成全角色與時裝、即時切換可替換部件、搭配 3DMigoto／DollMI 外型 Mod，以及內建自由相機與骨架物理晃動。
+本工具為《少女前線 2：追放》（`GF2_Exilium.exe`）專用的原生動畫匯入與角色展示輔助模組，支援**散爆國際服（Darkwinter / Sunborn）**與 **Haoplay（台港澳／日韓／Steam 代理版）** 並自動動態解析 IL2CPP 匯出表；提供遊戲內匯入 `.vmd`／`.fbx` 動作、雙人互動配對、直接從遊戲磁碟生成全角色與時裝、即時切換可替換部件、搭配 3DMigoto／DollMI 外型 Mod，以及內建自由相機與骨架物理晃動。
 
 ---
 
@@ -121,7 +121,7 @@ gfl2-animation-importer/
 | 檔案 | 說明 |
 | --- | --- |
 | `launcher.log` | 啟動器行程權限、`gpuSkinning` 檢查、3DMigoto 啟動與 DLL 載入紀錄 |
-| `runtime.log` | 遊戲內 IL2CPP 初始化、角色生成、Addressables 網格串流與面板狀態紀錄 |
+| `runtime.log` | 位於 `logs\` 資料夾內；記錄遊戲內 IL2CPP 初始化、角色生成、Addressables 網格串流與面板狀態 |
 | `d3d11_log.txt` | 3DMigoto 載入 `Mods\` 與 `.ini` 解析結果 |
 | `native-fault.txt` / `.dmp` | 發生原生例外時的錯誤位址與除錯傾印檔 |
 

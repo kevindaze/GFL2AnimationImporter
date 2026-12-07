@@ -9,6 +9,7 @@
 #include "../native/external_models.h"
 #include "../native/character_roster.h"
 #include "../native/pmx_loader.h"
+#include "../native/il2cpp_exports.h"
 
 int main() {
     // 1. GFL2 bone grouping & 9-DOF settings
@@ -151,6 +152,30 @@ int main() {
     assert(!scan.mods[0].enabled);
     assert(scan.mods[0].folderName == "DISABLED_TestOutfit");
     fs::remove_all(tmpMods);
+
+    // 7. IL2CPP cross-region export resolution (Sunborn & Haoplay)
+    assert(GflIl2CppExports::ParseIndexedExportName("i00owif0bqg15k86pzss2in1") == 0);
+    assert(GflIl2CppExports::ParseIndexedExportName("i4bdqcjonyg6bay40") == GflIl2CppExports::Idx_domain_get);
+    assert(GflIl2CppExports::ParseIndexedExportName("ie468slxjqst3ldv") == 228);
+    assert(GflIl2CppExports::ParseIndexedExportName("il2cpp_domain_get") == -1);
+    assert(GflIl2CppExports::ParseIndexedExportName("CloseZStream") == -1);
+    for (const wchar_t* asmFile : {
+             L"G:\\GF2Exilium\\GF2 Game\\GameAssembly.dll",
+             L"G:\\Project\\GFL2-mod\\gameversion\\haoplay\\GameAssembly.dll"}) {
+        if (!fs::is_regular_file(asmFile)) continue;
+        std::string mode, err;
+        assert(GflIl2CppExports::InspectGameAssemblyFile(asmFile, mode, err));
+        HMODULE mod = LoadLibraryExW(asmFile, nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        assert(mod != nullptr);
+        std::array<const char*, GflIl2CppExports::kExportCount> byIdx{};
+        int cnt = GflIl2CppExports::CollectLoadedModuleObfuscatedExports(mod, byIdx);
+        assert(cnt == 229);
+        assert(byIdx[GflIl2CppExports::Idx_domain_get] != nullptr);
+        assert(GetProcAddress(mod, byIdx[GflIl2CppExports::Idx_domain_get]) != nullptr);
+        assert(GetProcAddress(mod, byIdx[GflIl2CppExports::Idx_runtime_invoke]) != nullptr);
+        assert(GetProcAddress(mod, byIdx[GflIl2CppExports::Idx_class_from_type]) != nullptr);
+        FreeLibrary(mod);
+    }
 
     std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist, external models)\n";
     return 0;

@@ -21,6 +21,7 @@
 
 #include "third_party/minhook/include/MinHook.h"
 #include "generated/exports.h"
+#include "il2cpp_exports.h"
 #include "pose_math.h"
 #include "bone_settings.h"
 #include "animation_clip.h"
@@ -98,25 +99,34 @@ struct Api {
 #undef API
 
     void Init(HMODULE game) {
-#define LOAD(n) n = reinterpret_cast<T_##n>(GetProcAddress(game, EXPORT_##n)); if (!n) throw std::runtime_error("Missing API: " #n);
-#define TRYLOAD(n) n = reinterpret_cast<T_##n>(GetProcAddress(game, EXPORT_##n));
-        LOAD(il2cpp_domain_get) LOAD(il2cpp_get_corlib) LOAD(il2cpp_domain_get_assemblies)
-        LOAD(il2cpp_assembly_get_image) LOAD(il2cpp_image_get_name) LOAD(il2cpp_class_from_name)
-        LOAD(il2cpp_class_get_method_from_name) LOAD(il2cpp_class_get_type) LOAD(il2cpp_type_get_object)
-        LOAD(il2cpp_runtime_invoke) LOAD(il2cpp_object_unbox) LOAD(il2cpp_object_get_class)
-        LOAD(il2cpp_object_get_virtual_method) LOAD(il2cpp_array_new) LOAD(il2cpp_thread_attach)
-        TRYLOAD(il2cpp_object_new)
-        LOAD(il2cpp_thread_detach) LOAD(il2cpp_gchandle_new) LOAD(il2cpp_gchandle_free)
-        LOAD(il2cpp_gchandle_get_target) LOAD(il2cpp_string_length) LOAD(il2cpp_string_chars)
-        TRYLOAD(il2cpp_string_new) TRYLOAD(il2cpp_image_get_class_count) TRYLOAD(il2cpp_image_get_class)
-        TRYLOAD(il2cpp_class_get_name) TRYLOAD(il2cpp_class_get_namespace) TRYLOAD(il2cpp_class_get_methods)
-        TRYLOAD(il2cpp_method_get_name) TRYLOAD(il2cpp_method_get_param_count) TRYLOAD(il2cpp_method_get_param)
-        TRYLOAD(il2cpp_method_get_return_type) TRYLOAD(il2cpp_type_get_name)
-        TRYLOAD(il2cpp_class_get_field_from_name) TRYLOAD(il2cpp_field_static_get_value)
-        TRYLOAD(il2cpp_class_get_fields) TRYLOAD(il2cpp_field_get_name)
-        TRYLOAD(il2cpp_field_get_type) TRYLOAD(il2cpp_field_get_value)
-        TRYLOAD(il2cpp_field_set_value) TRYLOAD(il2cpp_class_get_parent)
-        TRYLOAD(il2cpp_class_from_type)
+        std::array<const char*, GflIl2CppExports::kExportCount> obfByIdx{};
+        int obfCount = GflIl2CppExports::CollectLoadedModuleObfuscatedExports(game, obfByIdx);
+        auto resolve = [&](const char* plainName, const char* fallbackObfName, int idx) -> FARPROC {
+            if (FARPROC p = GetProcAddress(game, plainName)) return p;
+            if (obfCount >= 200 && idx >= 0 && idx < GflIl2CppExports::kExportCount && obfByIdx[idx]) {
+                if (FARPROC p = GetProcAddress(game, obfByIdx[idx])) return p;
+            }
+            return fallbackObfName ? GetProcAddress(game, fallbackObfName) : nullptr;
+        };
+#define LOAD(n) il2cpp_##n = reinterpret_cast<T_il2cpp_##n>(resolve("il2cpp_" #n, EXPORT_il2cpp_##n, GflIl2CppExports::Idx_##n)); if (!il2cpp_##n) throw std::runtime_error("Missing API: il2cpp_" #n);
+#define TRYLOAD(n) il2cpp_##n = reinterpret_cast<T_il2cpp_##n>(resolve("il2cpp_" #n, EXPORT_il2cpp_##n, GflIl2CppExports::Idx_##n));
+        LOAD(domain_get) LOAD(get_corlib) LOAD(domain_get_assemblies)
+        LOAD(assembly_get_image) LOAD(image_get_name) LOAD(class_from_name)
+        LOAD(class_get_method_from_name) LOAD(class_get_type) LOAD(type_get_object)
+        LOAD(runtime_invoke) LOAD(object_unbox) LOAD(object_get_class)
+        LOAD(object_get_virtual_method) LOAD(array_new) LOAD(thread_attach)
+        TRYLOAD(object_new)
+        LOAD(thread_detach) LOAD(gchandle_new) LOAD(gchandle_free)
+        LOAD(gchandle_get_target) LOAD(string_length) LOAD(string_chars)
+        TRYLOAD(string_new) TRYLOAD(image_get_class_count) TRYLOAD(image_get_class)
+        TRYLOAD(class_get_name) TRYLOAD(class_get_namespace) TRYLOAD(class_get_methods)
+        TRYLOAD(method_get_name) TRYLOAD(method_get_param_count) TRYLOAD(method_get_param)
+        TRYLOAD(method_get_return_type) TRYLOAD(type_get_name)
+        TRYLOAD(class_get_field_from_name) TRYLOAD(field_static_get_value)
+        TRYLOAD(class_get_fields) TRYLOAD(field_get_name)
+        TRYLOAD(field_get_type) TRYLOAD(field_get_value)
+        TRYLOAD(field_set_value) TRYLOAD(class_get_parent)
+        TRYLOAD(class_from_type)
 #undef TRYLOAD
 #undef LOAD
     }

@@ -20,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include "il2cpp_exports.h"
+
 #ifndef GFL2_VERSION_W
 #define GFL2_VERSION_W L"0.0.3"
 #endif
@@ -28,7 +30,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* SupportedHash = "CB823D7E372BA2741B2732C3E865C076EEF43B0BEC63474BC150862E8D00C7E9";
+constexpr const char* SupportedSunbornHash = "CB823D7E372BA2741B2732C3E865C076EEF43B0BEC63474BC150862E8D00C7E9";
+constexpr const char* SupportedHaoplayHash = "D0A17CF397E18EF4FBFD190A8D2DA999C9E7945DEB5ED82066D81F4D60B052F8";
 
 constexpr COLORREF kBgColor = RGB(15, 21, 29);
 constexpr COLORREF kSidebarColor = RGB(22, 30, 40);
@@ -198,8 +201,17 @@ void CheckGameFiles(const fs::path& exePath, bool ciMode) {
         throw std::runtime_error("請選擇遊戲目錄中的 GF2_Exilium.exe。");
     auto asmPath = exePath.parent_path() / L"GameAssembly.dll";
     auto hash = Sha256File(asmPath);
-    if (hash != SupportedHash)
-        throw std::runtime_error("GameAssembly.dll 版本尚未適配。\nSHA256: " + hash);
+    std::string exportMode, exportErr;
+    if (!GflIl2CppExports::InspectGameAssemblyFile(asmPath, exportMode, exportErr)) {
+        if (hash != SupportedSunbornHash && hash != SupportedHaoplayHash) {
+            throw std::runtime_error("GameAssembly.dll 版本尚未適配（" + exportErr + "）。\nSHA256: " + hash);
+        }
+        exportMode = "known-hash fallback";
+    }
+    const char* edition = (hash == SupportedSunbornHash) ? "Sunborn/Darkwinter 3.0.5400"
+                        : (hash == SupportedHaoplayHash) ? "Haoplay"
+                                                         : "Dynamic-IL2CPP";
+    AppendLog(std::string("Verified GameAssembly.dll [") + edition + "] (" + exportMode + ") SHA256=" + hash);
 }
 
 std::wstring QueryProcessPath(DWORD pid) {
@@ -414,7 +426,9 @@ int RunSelfTest(bool ciMode, const std::wstring& gameArg) {
         if (_wcsicmp(selfBuf, queried.c_str()) != 0) throw std::runtime_error("Limited process path query mismatch");
 
         auto dllPath = HomeDir() / L"GFL2.LoungePose.dll";
-        auto logPath = HomeDir() / L"runtime.log";
+        auto logPath = fs::is_regular_file(HomeDir() / L"logs" / L"runtime.log")
+                           ? (HomeDir() / L"logs" / L"runtime.log")
+                           : (HomeDir() / L"runtime.log");
         auto statusPath = HomeDir() / L"status.ini";
         uintmax_t logSize = fs::is_regular_file(logPath) ? fs::file_size(logPath) : 0;
         auto statusTime = fs::is_regular_file(statusPath) ? fs::last_write_time(statusPath) : fs::file_time_type{};
@@ -626,8 +640,15 @@ struct App {
             std::lock_guard<std::mutex> lock(stateMutex);
             if (!statusDetail.empty()) combined += statusDetail + L"\r\n\r\n";
         }
-        for (const wchar_t* name : {L"launcher.log", L"runtime.log"}) {
-            auto p = HomeDir() / name;
+        struct LogSource { const wchar_t* label; fs::path path; };
+        const LogSource sources[] = {
+            {L"launcher.log", HomeDir() / L"launcher.log"},
+            {L"runtime.log", fs::is_regular_file(HomeDir() / L"logs" / L"runtime.log")
+                                 ? (HomeDir() / L"logs" / L"runtime.log")
+                                 : (HomeDir() / L"runtime.log")}
+        };
+        for (const auto& src : sources) {
+            const auto& p = src.path;
             if (!fs::is_regular_file(p)) continue;
             try {
                 std::ifstream in(p, std::ios::binary);
@@ -640,7 +661,7 @@ struct App {
                     if (raw[i] == '\n' && (i == 0 || raw[i - 1] != '\r')) crlf += "\r\n";
                     else crlf += raw[i];
                 }
-                combined += std::wstring(L"=== ") + name + L" ===\r\n" + Wide(crlf) + L"\r\n";
+                combined += std::wstring(L"=== ") + src.label + L" ===\r\n" + Wide(crlf) + L"\r\n";
             } catch (...) {}
         }
         if (combined.empty()) {
