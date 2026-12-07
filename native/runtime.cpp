@@ -92,6 +92,8 @@ struct Api {
     API(const char*, il2cpp_field_get_name, Obj)
     API(Obj, il2cpp_field_get_type, Obj)
     API(void, il2cpp_field_get_value, Obj, Obj, void*)
+    API(void, il2cpp_field_set_value, Obj, Obj, void*)
+    API(Obj, il2cpp_class_get_parent, Obj)
     API(Obj, il2cpp_class_from_type, Obj)
 #undef API
 
@@ -113,7 +115,8 @@ struct Api {
         TRYLOAD(il2cpp_class_get_field_from_name) TRYLOAD(il2cpp_field_static_get_value)
         TRYLOAD(il2cpp_class_get_fields) TRYLOAD(il2cpp_field_get_name)
         TRYLOAD(il2cpp_field_get_type) TRYLOAD(il2cpp_field_get_value)
-        il2cpp_class_from_type = reinterpret_cast<T_il2cpp_class_from_type>(GetProcAddress(game, "il2cpp_class_from_type"));
+        TRYLOAD(il2cpp_field_set_value) TRYLOAD(il2cpp_class_get_parent)
+        TRYLOAD(il2cpp_class_from_type)
 #undef TRYLOAD
 #undef LOAD
     }
@@ -273,7 +276,7 @@ struct Methods {
     Method renIsVisible = nullptr, renBounds = nullptr;
     Method matShader = nullptr, matHasProp = nullptr, matGetFloat = nullptr, matGetKeywords = nullptr;
     // Runtime PMX -> Unity Mesh / Texture2D / Material / SkinnedMeshRenderer builders
-    Obj goClass = nullptr, tfClass = nullptr, meshClass = nullptr, matClass = nullptr, tex2dClass = nullptr;
+    Obj goClass = nullptr, tfClass = nullptr, meshClass = nullptr, meshType = nullptr, matClass = nullptr, tex2dClass = nullptr;
     Obj vec3Class = nullptr, vec2Class = nullptr, bwClass = nullptr, mat4Class = nullptr, int32Class = nullptr, byteClass = nullptr;
     Method goCtorName = nullptr, goAddComp = nullptr;
     Method meshCtor = nullptr, meshSetVerts = nullptr, meshSetNormals = nullptr, meshSetUv = nullptr;
@@ -406,6 +409,7 @@ struct Methods {
         byteClass = api.Class("System", "Byte");
         if (auto mesh = api.Class("UnityEngine", "Mesh")) {
             meshClass = mesh;
+            meshType = api.il2cpp_type_get_object(api.il2cpp_class_get_type(mesh));
             meshCtor = api.TryGet(mesh, ".ctor", 0);
             meshSetVerts = api.TryGet(mesh, "set_vertices", 1);
             meshSetNormals = api.TryGet(mesh, "set_normals", 1);
@@ -632,12 +636,20 @@ struct PendingAddressableLoad {
     ULONGLONG startedAt = 0;
 } pendingAddrLoad;
 std::vector<Handle> loadedAddrOps; // Keep completed handles pinned so bundles stay loaded
+struct PendingMeshLoad {
+    Handle boxedHandle;
+    Handle smrHandle;
+    std::string smrName;
+    ULONGLONG startedAt = 0;
+};
+std::vector<PendingMeshLoad> pendingMeshLoads;
 
 std::string spawnSelected;
 Handle spawnedGo, spawnedAnim;
 std::string spawnedIdentity;
 int spawnCheckCountdown = 0;
 std::string spawnStatus = "尚未生成角色";
+std::vector<GflPanel::ModularPartSlotInfo> spawnedModularSlots;
 std::string importTargetId;
 Handle masterGo, masterAnim;
 std::vector<Handle> masterKeepObjs;
@@ -1483,19 +1495,18 @@ void ApplyPoseAndBones(float dt) {
             if (dLen > maxD) st.disp = st.disp * (maxD / dLen);
 
             if (kind == 1) {
-                float pitchDeg = std::clamp(st.disp.y * 200.f + st.disp.z * 50.f, -20.f, 20.f);
-                float rollDeg = std::clamp(-st.disp.x * 140.f, -12.f, 12.f);
+                float pitchDeg = std::clamp(st.disp.y * 230.f + st.disp.z * 60.f, -22.f, 22.f);
+                float rollDeg = std::clamp(-st.disp.x * 165.f, -14.f, 14.f);
                 Quat finalRot = Unit(b.baseRot * EulerDegrees(pitchDeg, 0.f, rollDeg));
                 void* rArgs[]{&finalRot};
                 api.Call(m.setLocalRot, tf, rArgs);
                 b.lastRot = finalRot;
                 b.wroteRot = true;
 
-                // Keep breast translation very subtle (<= 3mm) so tight outfits never clip!
                 Vec posOff{
-                    std::clamp(st.disp.x * 0.03f, -0.0025f, 0.0025f),
-                    std::clamp(st.disp.y * 0.04f, -0.0035f, 0.0035f),
-                    std::clamp(st.disp.z * 0.02f, -0.0020f, 0.0020f)
+                    std::clamp(st.disp.x * 0.06f, -0.005f, 0.005f),
+                    std::clamp(st.disp.y * 0.09f, -0.008f, 0.008f),
+                    std::clamp(st.disp.z * 0.04f, -0.004f, 0.004f)
                 };
                 Vec finalPos = b.basePos + posOff;
                 void* pArgs[]{&finalPos};
@@ -2782,6 +2793,8 @@ void RemoveSpawnedCharacter() {
     spawnedGo = Handle();
     spawnedAnim = Handle();
     spawnedIdentity.clear();
+    spawnedModularSlots.clear();
+    pendingMeshLoads.clear();
     spawnStatus = "已移除生成角色";
 }
 
@@ -3136,6 +3149,792 @@ bool SpawnRyuMaster(bool selectAsTarget) {
     }
 }
 
+std::vector<std::string> GetDictStringKeys(Obj dictObj) {
+    std::vector<std::string> keys;
+    if (!dictObj || !api.il2cpp_array_new || !m.sysStringClass) return keys;
+    try {
+        Obj dCls = api.il2cpp_object_get_class(dictObj);
+        Method mCount = dCls ? api.TryGet(dCls, "get_Count", 0) : nullptr;
+        Method mKeys = dCls ? api.TryGet(dCls, "get_Keys", 0) : nullptr;
+        if (!mCount || !mKeys) return keys;
+        int cnt = api.Value<int>(mCount, dictObj);
+        if (cnt <= 0 || cnt > 4096) return keys;
+        Obj keysObj = api.Call(mKeys, dictObj);
+        if (!keysObj) return keys;
+        Obj kCls = api.il2cpp_object_get_class(keysObj);
+        Method mCopyTo = kCls ? api.TryGet(kCls, "CopyTo", 2) : nullptr;
+        if (!mCopyTo) return keys;
+        Obj arr = api.il2cpp_array_new(m.sysStringClass, size_t(cnt));
+        if (!arr) return keys;
+        int zero = 0;
+        void* ca[]{arr, &zero};
+        api.Call(mCopyTo, keysObj, ca);
+        auto n = *reinterpret_cast<uintptr_t*>(static_cast<char*>(arr) + 24);
+        auto ptr = reinterpret_cast<Obj*>(static_cast<char*>(arr) + 32);
+        keys.reserve(std::min<size_t>(n, size_t(cnt)));
+        for (size_t i = 0; i < std::min<size_t>(n, size_t(cnt)); ++i) {
+            if (ptr[i]) keys.push_back(api.String(ptr[i]));
+        }
+    } catch (...) {}
+    return keys;
+}
+
+std::string GetRelativeTransformPath(Obj rootTf, Obj childTf) {
+    if (!Alive(rootTf) || !Alive(childTf)) return {};
+    if (childTf == rootTf) return {};
+    std::vector<std::string> parts;
+    Obj cur = childTf;
+    for (int depth = 0; depth < 32 && Alive(cur) && cur != rootTf; ++depth) {
+        parts.push_back(api.String(api.Call(m.name, cur)));
+        cur = api.Call(m.parent, cur);
+    }
+    std::reverse(parts.begin(), parts.end());
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) out += "/";
+        out += parts[i];
+    }
+    return out;
+}
+
+bool ParseModularSmrName(const std::string& rawName, int& outVariant, std::string& outSlotKey) {
+    std::string low = GflRoster::Lower(rawName);
+    if (low.find("_lod1") != std::string::npos || low.find("_lod2") != std::string::npos ||
+        low.find("_lod3") != std::string::npos || low.find("_lodm0") != std::string::npos ||
+        low.find("_dorm") != std::string::npos || low.find("_fight") != std::string::npos) {
+        return false;
+    }
+    // Look for "_p<digit>_" pattern (e.g., c_LevaSSR0102_slg_P1_body_lod0, c_LoreleySSR0101_slg_P2_cloth3_trans_lod0)
+    for (size_t i = 0; i + 4 < low.size(); ++i) {
+        if (low[i] == '_' && low[i + 1] == 'p' && low[i + 2] >= '1' && low[i + 2] <= '9' && low[i + 3] == '_') {
+            outVariant = low[i + 2] - '0';
+            size_t start = i + 4;
+            size_t end = low.find("_lod", start);
+            if (end == std::string::npos) end = low.size();
+            if (end <= start) return false;
+            std::string slot = low.substr(start, end - start);
+            // Strip "_trans" and trailing digits so "body1", "body2", "body_trans" group into "body"
+            auto trPos = slot.find("_trans");
+            if (trPos != std::string::npos) slot = slot.substr(0, trPos);
+            while (!slot.empty() && std::isdigit(static_cast<unsigned char>(slot.back()))) slot.pop_back();
+            while (!slot.empty() && slot.back() == '_') slot.pop_back();
+            if (slot.empty()) return false;
+            outSlotKey = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string ModularSlotLabel(const std::string& slotKey) {
+    if (slotKey == "head") return "頭部 (head)";
+    if (slotKey == "hair") return "髮型 (hair)";
+    if (slotKey == "cloth") return "服裝 (cloth)";
+    if (slotKey == "body") return "身體 (body)";
+    if (slotKey == "hip") return "下裝 (hip)";
+    if (slotKey == "acc") return "飾品 (acc)";
+    if (slotKey == "leg") return "腿部 (leg)";
+    if (slotKey == "shoe" || slotKey == "shoes") return "鞋襪 (" + slotKey + ")";
+    return slotKey;
+}
+
+void CollectMeshResListKeys(Obj rmrComp, std::vector<std::string>& outGroupKeys, std::ostringstream* debugOut) {
+    outGroupKeys.clear();
+    if (!Alive(rmrComp) || !api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_value) return;
+    try {
+        Obj rmrCls = api.il2cpp_object_get_class(rmrComp);
+        Obj parentCls = (rmrCls && api.il2cpp_class_get_parent) ? api.il2cpp_class_get_parent(rmrCls) : nullptr;
+        Obj fList = parentCls ? api.il2cpp_class_get_field_from_name(parentCls, "MeshResList") : nullptr;
+        if (!fList && rmrCls) fList = api.il2cpp_class_get_field_from_name(rmrCls, "MeshResList");
+        if (!fList) return;
+        Obj listObj = nullptr;
+        api.il2cpp_field_get_value(rmrComp, fList, &listObj);
+        if (!listObj) return;
+        Obj lCls = api.il2cpp_object_get_class(listObj);
+        Method mCount = lCls ? api.TryGet(lCls, "get_Count", 0) : nullptr;
+        Method mGetItem = lCls ? api.TryGet(lCls, "get_Item", 1) : nullptr;
+        if (!mCount || !mGetItem) return;
+        int cnt = api.Value<int>(mCount, listObj);
+        if (cnt <= 0 || cnt > 2048) return;
+
+        // First pass: inspect string fields on MeshResItem and detect which field holds the group/LOD key ("lod0"/"lod1"/"Pearl")
+        std::vector<Obj> items;
+        items.reserve(size_t(cnt));
+        for (int i = 0; i < cnt; ++i) {
+            void* a[]{&i};
+            Obj it = nullptr;
+            try { it = api.Call(mGetItem, listObj, a); } catch (...) {}
+            if (it) items.push_back(it);
+        }
+        if (items.empty()) return;
+
+        Obj itemCls = api.il2cpp_object_get_class(items[0]);
+        std::vector<std::pair<std::string, Obj>> strFields;
+        if (itemCls && api.il2cpp_class_get_fields) {
+            void* fi = nullptr;
+            while (Obj fld = api.il2cpp_class_get_fields(itemCls, &fi)) {
+                const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+                Obj ft = api.il2cpp_field_get_type ? api.il2cpp_field_get_type(fld) : nullptr;
+                const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : "?";
+                if (ftn && std::string(ftn) == "System.String") {
+                    strFields.push_back({fn ? fn : "?", fld});
+                }
+            }
+        }
+
+        Obj groupKeyField = nullptr;
+        std::string groupKeyFieldName;
+        for (const auto& [fn, fld] : strFields) {
+            for (Obj it : items) {
+                Obj sv = nullptr;
+                api.il2cpp_field_get_value(it, fld, &sv);
+                if (!sv) continue;
+                std::string s = api.String(sv);
+                if (s == "lod0" || s == "lod1" || s == "Pearl") {
+                    groupKeyField = fld;
+                    groupKeyFieldName = fn;
+                    break;
+                }
+            }
+            if (groupKeyField) break;
+        }
+
+        std::set<std::string> seenKeys;
+        for (Obj it : items) {
+            if (groupKeyField) {
+                Obj sv = nullptr;
+                api.il2cpp_field_get_value(it, groupKeyField, &sv);
+                if (sv) {
+                    std::string s = api.String(sv);
+                    std::string low = GflRoster::Lower(s);
+                    bool skip = s.empty() || low == "lod1" || low == "lod2" || low == "lod3" || low == "lodm0" ||
+                                low.find("_lod1") != std::string::npos || low.find("_lod2") != std::string::npos ||
+                                low.find("_lod3") != std::string::npos || low.find("_lodm0") != std::string::npos ||
+                                low.find("_dorm") != std::string::npos;
+                    if (!skip && seenKeys.insert(s).second) {
+                        outGroupKeys.push_back(s);
+                    }
+                }
+            }
+        }
+
+        if (debugOut) {
+            *debugOut << "\n=== MeshResList (count=" << items.size() << ", groupKeyField=" << groupKeyFieldName
+                      << ", matchedKeys=" << outGroupKeys.size() << ") ===\n";
+            *debugOut << "  Distinct target keys:";
+            for (const auto& k : outGroupKeys) *debugOut << " \"" << k << "\"";
+            *debugOut << "\n";
+            for (size_t i = 0; i < std::min<size_t>(items.size(), 25); ++i) {
+                *debugOut << "  item[" << i << "]:";
+                for (const auto& [fn, fld] : strFields) {
+                    Obj sv = nullptr;
+                    api.il2cpp_field_get_value(items[i], fld, &sv);
+                    *debugOut << " " << fn << "=\"" << (sv ? api.String(sv) : "") << "\"";
+                }
+                *debugOut << "\n";
+            }
+        }
+    } catch (...) {}
+}
+
+int TryRegisterAndBindModularMeshes(Obj cloneGo, Obj cloneTf, Obj cloneAnim, Obj rmrComp, Obj repComp,
+                                    bool registerBeforeLod, bool bindFromLoaded, bool writeDebug) {
+    int boundCount = 0;
+    if (!Alive(cloneGo) || !Alive(cloneTf) || !Alive(cloneAnim)) return 0;
+
+    std::ostringstream mo;
+    if (writeDebug) {
+        mo << "=== MODULAR MESH STATE (" << spawnedIdentity << ") ===\n";
+    }
+
+    // Collect all SMRs on cloneGo
+    std::vector<Obj> allSmrs;
+    if (m.getCompsInChildren && m.smrType) {
+        try {
+            bool inc = true;
+            void* sa[]{m.smrType, &inc};
+            Obj sarr = api.Call(m.getCompsInChildren, cloneAnim, sa);
+            if (sarr) {
+                auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
+                auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
+                for (size_t i = 0; i < std::min<size_t>(sn, 256); ++i) {
+                    if (Alive(sp[i])) allSmrs.push_back(sp[i]);
+                }
+            }
+        } catch (...) {}
+    }
+
+    if (Alive(rmrComp) && api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_value) {
+        Obj rmrCls = api.il2cpp_object_get_class(rmrComp);
+        Obj fPath2Smr = api.il2cpp_class_get_field_from_name(rmrCls, "TransformPath2SkinMeshRenderer");
+        Obj fLoadedDict = api.il2cpp_class_get_field_from_name(rmrCls, "LoadedMeshDict");
+
+        // 1. Register missing _P* SMRs into RoleMeshRes.TransformPath2SkinMeshRenderer using its exact key format
+        if (fPath2Smr) {
+            Obj dictObj = nullptr;
+            api.il2cpp_field_get_value(rmrComp, fPath2Smr, &dictObj);
+            auto existingKeys = GetDictStringKeys(dictObj);
+            if (registerBeforeLod && dictObj && api.il2cpp_string_new) {
+                bool usesSlash = false;
+                for (const auto& k : existingKeys) {
+                    if (k.find('/') != std::string::npos) { usesSlash = true; break; }
+                }
+                Obj dCls = api.il2cpp_object_get_class(dictObj);
+                Method mSetItem = dCls ? api.TryGet(dCls, "set_Item", 2) : nullptr;
+                if (mSetItem) {
+                    std::set<std::string> keySet(existingKeys.begin(), existingKeys.end());
+                    int added = 0;
+                    for (Obj smr : allSmrs) {
+                        std::string rawR = api.String(api.Call(m.name, smr));
+                        std::string lowR = GflRoster::Lower(rawR);
+                        if (lowR.find("_p1_") == std::string::npos &&
+                            lowR.find("_p2_") == std::string::npos &&
+                            lowR.find("_p3_") == std::string::npos) continue;
+                        if (lowR.find("_lodm0") != std::string::npos || lowR.find("_dorm") != std::string::npos) continue;
+                        std::string key = usesSlash ? GetRelativeTransformPath(cloneTf, api.Call(m.transform, smr)) : rawR;
+                        if (key.empty() || keySet.contains(key)) continue;
+                        Obj ks = api.il2cpp_string_new(key.c_str());
+                        if (ks) {
+                            void* a[]{ks, smr};
+                            try { api.Call(mSetItem, dictObj, a); keySet.insert(key); ++added; } catch (...) {}
+                        }
+                    }
+                    if (added > 0) {
+                        Log("Registered " + std::to_string(added) + " modular SMRs into RoleMeshRes.TransformPath2SkinMeshRenderer (usesSlash=" + std::to_string(usesSlash ? 1 : 0) + ")");
+                    }
+                }
+            }
+            if (writeDebug) {
+                mo << "RoleMeshRes.TransformPath2SkinMeshRenderer: count=" << existingKeys.size() << "\n";
+                for (size_t i = 0; i < std::min<size_t>(existingKeys.size(), 30); ++i) {
+                    mo << "    tp2smr[" << i << "]=" << existingKeys[i] << "\n";
+                }
+            }
+        }
+
+        // 2. Inspect RoleMeshRes.LoadedMeshDict and bind any matching Mesh directly to modular SMRs with null sharedMesh
+        if (fLoadedDict) {
+            Obj outerDict = nullptr;
+            api.il2cpp_field_get_value(rmrComp, fLoadedDict, &outerDict);
+            auto outerKeys = GetDictStringKeys(outerDict);
+            if (writeDebug) {
+                mo << "RoleMeshRes.LoadedMeshDict: outerCount=" << outerKeys.size() << "\n";
+            }
+            std::unordered_map<std::string, Obj> loadedMeshesByLower;
+            Obj oCls = outerDict ? api.il2cpp_object_get_class(outerDict) : nullptr;
+            Method oGetItem = oCls ? api.TryGet(oCls, "get_Item", 1) : nullptr;
+            for (const auto& ok : outerKeys) {
+                Obj innerDict = nullptr;
+                if (oGetItem && api.il2cpp_string_new) {
+                    Obj oks = api.il2cpp_string_new(ok.c_str());
+                    if (oks) {
+                        void* a[]{oks};
+                        try { innerDict = api.Call(oGetItem, outerDict, a); } catch (...) {}
+                    }
+                }
+                auto innerKeys = GetDictStringKeys(innerDict);
+                if (writeDebug) {
+                    mo << "  LoadedMeshDict[\"" << ok << "\"]: count=" << innerKeys.size() << "\n";
+                }
+                Obj iCls = innerDict ? api.il2cpp_object_get_class(innerDict) : nullptr;
+                Method iGetItem = iCls ? api.TryGet(iCls, "get_Item", 1) : nullptr;
+                for (size_t ii = 0; ii < innerKeys.size(); ++ii) {
+                    const auto& ik = innerKeys[ii];
+                    Obj meshObj = nullptr;
+                    if (iGetItem && api.il2cpp_string_new) {
+                        Obj iks = api.il2cpp_string_new(ik.c_str());
+                        if (iks) {
+                            void* a[]{iks};
+                            try { meshObj = api.Call(iGetItem, innerDict, a); } catch (...) {}
+                        }
+                    }
+                    if (Alive(meshObj)) {
+                        loadedMeshesByLower[GflRoster::Lower(ik)] = meshObj;
+                        std::string mname = api.String(api.Call(m.name, meshObj));
+                        if (!mname.empty()) loadedMeshesByLower[GflRoster::Lower(mname)] = meshObj;
+                        // Also index basename after last '/'
+                        auto sl = ik.rfind('/');
+                        if (sl != std::string::npos && sl + 1 < ik.size()) {
+                            loadedMeshesByLower[GflRoster::Lower(ik.substr(sl + 1))] = meshObj;
+                        }
+                        if (writeDebug && ii < 40) {
+                            int vc = m.meshVertCount ? api.Value<int>(m.meshVertCount, meshObj) : -1;
+                            mo << "    mesh[" << ii << "]: key=\"" << ik << "\" name=\"" << mname << "\" verts=" << vc << "\n";
+                        }
+                    }
+                }
+            }
+
+            if (bindFromLoaded && !loadedMeshesByLower.empty() && m.smrSharedMesh && m.smrSetSharedMesh) {
+                for (Obj smr : allSmrs) {
+                    Obj curMesh = nullptr;
+                    try { curMesh = api.Call(m.smrSharedMesh, smr); } catch (...) {}
+                    if (Alive(curMesh)) continue;
+                    std::string rawR = api.String(api.Call(m.name, smr));
+                    std::string lowR = GflRoster::Lower(rawR);
+                    std::string relP = GflRoster::Lower(GetRelativeTransformPath(cloneTf, api.Call(m.transform, smr)));
+                    Obj found = nullptr;
+                    auto it = loadedMeshesByLower.find(relP);
+                    if (it != loadedMeshesByLower.end()) found = it->second;
+                    if (!found) {
+                        it = loadedMeshesByLower.find(lowR);
+                        if (it != loadedMeshesByLower.end()) found = it->second;
+                    }
+                    if (Alive(found)) {
+                        void* a[]{found};
+                        try {
+                            api.Call(m.smrSetSharedMesh, smr, a);
+                            ++boundCount;
+                        } catch (...) {}
+                    }
+                }
+                if (boundCount > 0) {
+                    Log("Directly bound " + std::to_string(boundCount) + " modular SMR meshes from RoleMeshRes.LoadedMeshDict!");
+                }
+            }
+        }
+
+        // 3. Dump MeshResBase (parent class of RoleMeshRes) & MeshResList items
+        if (writeDebug) {
+            std::vector<std::string> dbgKeys;
+            CollectMeshResListKeys(rmrComp, dbgKeys, &mo);
+        }
+        if (writeDebug && api.il2cpp_class_get_parent && api.il2cpp_class_get_fields) {
+            Obj parentCls = api.il2cpp_class_get_parent(rmrCls);
+            if (parentCls) {
+                const char* pcn = api.il2cpp_class_get_name ? api.il2cpp_class_get_name(parentCls) : "?";
+                mo << "\n=== BASE CLASS " << (pcn ? pcn : "?") << " ===\n";
+                void* fi = nullptr;
+                while (Obj fld = api.il2cpp_class_get_fields(parentCls, &fi)) {
+                    const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+                    Obj ft = api.il2cpp_field_get_type ? api.il2cpp_field_get_type(fld) : nullptr;
+                    const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : "?";
+                    mo << "  FIELD " << (ftn ? ftn : "?") << " " << (fn ? fn : "?");
+                    try {
+                        std::string ftns(ftn ? ftn : "");
+                        if (ftns == "System.String") {
+                            Obj sv = nullptr;
+                            api.il2cpp_field_get_value(rmrComp, fld, &sv);
+                            mo << " = \"" << (sv ? api.String(sv) : "") << "\"";
+                        } else if (ftns.find("List<") != std::string::npos || ftns.find("Dictionary<") != std::string::npos || ftns.find("HashSet<") != std::string::npos) {
+                            Obj cv = nullptr;
+                            api.il2cpp_field_get_value(rmrComp, fld, &cv);
+                            if (cv) {
+                                Obj cc = api.il2cpp_object_get_class(cv);
+                                Method mc = cc ? api.TryGet(cc, "get_Count", 0) : nullptr;
+                                if (mc) mo << " count=" << api.Value<int>(mc, cv);
+                            }
+                        }
+                    } catch (...) {}
+                    mo << "\n";
+                }
+                if (api.il2cpp_class_get_methods && api.il2cpp_method_get_name) {
+                    void* mi = nullptr;
+                    while (Method meth = api.il2cpp_class_get_methods(parentCls, &mi)) {
+                        const char* mn = api.il2cpp_method_get_name(meth);
+                        Obj rt = api.il2cpp_method_get_return_type(meth);
+                        const char* rn = rt ? api.il2cpp_type_get_name(rt) : "?";
+                        uint32_t pc = api.il2cpp_method_get_param_count(meth);
+                        mo << "  METHOD " << (rn ? rn : "?") << " " << (mn ? mn : "?") << "(";
+                        for (uint32_t pi = 0; pi < pc; ++pi) {
+                            Obj pt = api.il2cpp_method_get_param(meth, pi);
+                            const char* pn = pt ? api.il2cpp_type_get_name(pt) : "?";
+                            if (pi > 0) mo << ", ";
+                            mo << (pn ? pn : "?");
+                        }
+                        mo << ")\n";
+                    }
+                }
+            }
+        }
+    }
+
+    if (writeDebug && Alive(repComp) && api.il2cpp_class_get_fields && api.il2cpp_field_get_value) {
+        mo << "\n=== ReplaceableModel FIELDS ===\n";
+        Obj repCls = api.il2cpp_object_get_class(repComp);
+        void* rf = nullptr;
+        while (Obj fld = api.il2cpp_class_get_fields(repCls, &rf)) {
+            const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+            if (!fn) continue;
+            std::string fns(fn);
+            if (fns == "LodStringList" || fns == "allReplaceableMeshList" || fns == "_lodLevel" ||
+                fns == "IPENMNKAKJI" || fns == "EIIOPINIOAG" || fns == "JFHGELJCDNH" || fns == "DLLIEKHBELC") {
+                mo << "ReplaceableModel." << fns << ":";
+                try {
+                    Obj val = nullptr;
+                    api.il2cpp_field_get_value(repComp, fld, &val);
+                    if (!val) { mo << " null\n"; continue; }
+                    if (fns == "_lodLevel") { mo << " \"" << api.String(val) << "\"\n"; continue; }
+                    Obj vCls = api.il2cpp_object_get_class(val);
+                    Method mCount = vCls ? api.TryGet(vCls, "get_Count", 0) : nullptr;
+                    int cnt = mCount ? api.Value<int>(mCount, val) : -1;
+                    mo << " count=" << cnt << "\n";
+                    if ((fns == "IPENMNKAKJI" || fns == "JFHGELJCDNH") && cnt > 0) {
+                        auto ks = GetDictStringKeys(val);
+                        for (size_t i = 0; i < std::min<size_t>(ks.size(), 12); ++i) {
+                            mo << "    key[" << i << "]=" << ks[i] << "\n";
+                        }
+                    }
+                } catch (...) { mo << " <err>\n"; }
+            }
+        }
+    }
+
+    if (writeDebug) {
+        WriteFile(L"modular_mesh_debug.txt", mo.str());
+    }
+    return boundCount;
+}
+
+void RefreshSpawnedModularSlots() {
+    spawnedModularSlots.clear();
+    Obj go = spawnedGo.Get();
+    Obj anim = spawnedAnim.Get();
+    if (!Alive(go) || !Alive(anim) || !m.getCompsInChildren || !m.smrType) return;
+
+    struct SlotAccum {
+        std::set<int> variants;
+        std::map<int, bool> variantActive;
+        std::map<int, int> variantVerts;
+    };
+    std::map<std::string, SlotAccum> slots;
+
+    try {
+        bool inc = true;
+        void* sa[]{m.smrType, &inc};
+        Obj sarr = api.Call(m.getCompsInChildren, anim, sa);
+        if (!sarr) return;
+        auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
+        auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
+        for (size_t i = 0; i < std::min<size_t>(sn, 256); ++i) {
+            if (!Alive(sp[i])) continue;
+            std::string rawR = api.String(api.Call(m.name, sp[i]));
+            int var = 0;
+            std::string slotKey;
+            if (!ParseModularSmrName(rawR, var, slotKey)) continue;
+            auto& acc = slots[slotKey];
+            acc.variants.insert(var);
+            Obj rgo = api.Call(m.gameObject, sp[i]);
+            bool act = (Alive(rgo) && m.goActiveInHierarchy) ? api.Value<bool>(m.goActiveInHierarchy, rgo) : false;
+            bool en = m.rendererGetEnabled ? api.Value<bool>(m.rendererGetEnabled, sp[i]) : true;
+            if (act && en) acc.variantActive[var] = true;
+            if (m.smrSharedMesh && m.meshVertCount) {
+                try {
+                    Obj mesh = api.Call(m.smrSharedMesh, sp[i]);
+                    if (Alive(mesh)) acc.variantVerts[var] += api.Value<int>(m.meshVertCount, mesh);
+                } catch (...) {}
+            }
+        }
+    } catch (...) {}
+
+    for (const auto& [sk, acc] : slots) {
+        GflPanel::ModularPartSlotInfo info;
+        info.slotKey = sk;
+        info.label = ModularSlotLabel(sk);
+        for (int v : acc.variants) info.variants.push_back(v);
+        info.activeVariant = 0;
+        for (int v : info.variants) {
+            if (acc.variantActive.contains(v) && acc.variantActive.at(v)) {
+                info.activeVariant = v;
+                info.loadedVerts = acc.variantVerts.contains(v) ? acc.variantVerts.at(v) : 0;
+                break;
+            }
+        }
+        spawnedModularSlots.push_back(std::move(info));
+    }
+}
+
+void ApplyModularSlotVariant(const std::string& targetSlot, int targetVariant) {
+    Obj go = spawnedGo.Get();
+    Obj anim = spawnedAnim.Get();
+    if (!Alive(go) || !Alive(anim) || !m.getCompsInChildren || !m.smrType || !m.goSetActive) return;
+    Obj rootTf = api.Call(m.goTransform, go);
+    bool on = true, off = false;
+    void* onArgs[]{&on};
+    void* offArgs[]{&off};
+    int activated = 0, hidden = 0;
+    try {
+        bool inc = true;
+        void* sa[]{m.smrType, &inc};
+        Obj sarr = api.Call(m.getCompsInChildren, anim, sa);
+        if (!sarr) return;
+        auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
+        auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
+        for (size_t i = 0; i < std::min<size_t>(sn, 256); ++i) {
+            if (!Alive(sp[i])) continue;
+            std::string rawR = api.String(api.Call(m.name, sp[i]));
+            int var = 0;
+            std::string slotKey;
+            if (!ParseModularSmrName(rawR, var, slotKey)) continue;
+            if (!targetSlot.empty() && slotKey != targetSlot) continue;
+            Obj rgo = api.Call(m.gameObject, sp[i]);
+            if (!Alive(rgo)) continue;
+            if (targetVariant > 0 && var == targetVariant) {
+                // Ensure parent chain up to rootTf is active
+                Obj curTf = api.Call(m.transform, sp[i]);
+                for (int d = 0; d < 16 && Alive(curTf); ++d) {
+                    Obj cgo = api.Call(m.gameObject, curTf);
+                    if (Alive(cgo)) api.Call(m.goSetActive, cgo, onArgs);
+                    if (curTf == rootTf) break;
+                    curTf = api.Call(m.parent, curTf);
+                }
+                if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, sp[i], onArgs);
+                ++activated;
+            } else {
+                api.Call(m.goSetActive, rgo, offArgs);
+                if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, sp[i], offArgs);
+                ++hidden;
+            }
+        }
+    } catch (...) {}
+
+    // Try binding any loaded meshes from RoleMeshRes immediately
+    if (m.goGetComponents && m.compType && api.il2cpp_class_get_name) {
+        try {
+            void* ca[]{m.compType};
+            Obj carr = api.Call(m.goGetComponents, go, ca);
+            if (carr) {
+                auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
+                auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
+                Obj rmr = nullptr, rep = nullptr;
+                for (size_t k = 0; k < std::min<size_t>(cn, 48); ++k) {
+                    if (!Alive(cp[k])) continue;
+                    const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
+                    if (!clsn) continue;
+                    if (std::string(clsn) == "RoleMeshRes") rmr = cp[k];
+                    else if (std::string(clsn) == "ReplaceableModel") rep = cp[k];
+                }
+                TryRegisterAndBindModularMeshes(go, rootTf, anim, rmr, rep, false, true, false);
+            }
+        } catch (...) {}
+    }
+
+    RefreshSpawnedModularSlots();
+    std::string vLabel = (targetVariant <= 0) ? "隱藏" : ("P" + std::to_string(targetVariant));
+    spawnStatus = "已切換部件 " + (targetSlot.empty() ? "全部" : ModularSlotLabel(targetSlot)) + " → " + vLabel +
+                  " (啟用 " + std::to_string(activated) + " / 隱藏 " + std::to_string(hidden) + ")";
+    statusMessage = spawnStatus;
+}
+
+int StreamModularMeshesViaAddressables(Obj cloneGo, Obj cloneAnim, Obj rmrComp) {
+    if (!Alive(cloneGo) || !Alive(cloneAnim) || !Alive(rmrComp) || !AddressablesAvailable() ||
+        !m.meshType || !m.smrSharedMesh || !m.smrSetSharedMesh || !api.il2cpp_string_new ||
+        !api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_value) {
+        return 0;
+    }
+
+    // 1. Index all SkinnedMeshRenderers on cloneGo by lowercase name
+    std::unordered_map<std::string, Obj> smrByLower;
+    if (m.getCompsInChildren && m.smrType) {
+        try {
+            bool inc = true;
+            void* sa[]{m.smrType, &inc};
+            Obj sarr = api.Call(m.getCompsInChildren, cloneAnim, sa);
+            if (sarr) {
+                auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
+                auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
+                for (size_t i = 0; i < std::min<size_t>(sn, 256); ++i) {
+                    if (!Alive(sp[i])) continue;
+                    std::string rn = api.String(api.Call(m.name, sp[i]));
+                    if (!rn.empty()) smrByLower[GflRoster::Lower(rn)] = sp[i];
+                }
+            }
+        } catch (...) {}
+    }
+    if (smrByLower.empty()) return 0;
+
+    // 2. Collect (TransfromPath, MeshResPath) from MeshResBase.MeshResList for modular lod0 SMRs with null sharedMesh
+    std::vector<std::pair<Obj, std::pair<std::string, std::string>>> targets;
+    try {
+        Obj rmrCls = api.il2cpp_object_get_class(rmrComp);
+        Obj parentCls = (rmrCls && api.il2cpp_class_get_parent) ? api.il2cpp_class_get_parent(rmrCls) : nullptr;
+        Obj fList = parentCls ? api.il2cpp_class_get_field_from_name(parentCls, "MeshResList") : nullptr;
+        if (!fList && rmrCls) fList = api.il2cpp_class_get_field_from_name(rmrCls, "MeshResList");
+        Obj listObj = nullptr;
+        if (fList) api.il2cpp_field_get_value(rmrComp, fList, &listObj);
+        if (!listObj) return 0;
+
+        Obj lCls = api.il2cpp_object_get_class(listObj);
+        Method mCount = lCls ? api.TryGet(lCls, "get_Count", 0) : nullptr;
+        Method mGetItem = lCls ? api.TryGet(lCls, "get_Item", 1) : nullptr;
+        if (!mCount || !mGetItem) return 0;
+        int cnt = api.Value<int>(mCount, listObj);
+        if (cnt <= 0 || cnt > 2048) return 0;
+
+        Obj fTfPath = nullptr, fMeshPath = nullptr, fLodTag = nullptr;
+        for (int i = 0; i < cnt; ++i) {
+            void* a[]{&i};
+            Obj it = nullptr;
+            try { it = api.Call(mGetItem, listObj, a); } catch (...) {}
+            if (!it) continue;
+            if (!fTfPath) {
+                Obj ic = api.il2cpp_object_get_class(it);
+                fTfPath = api.il2cpp_class_get_field_from_name(ic, "TransfromPath");
+                if (!fTfPath) fTfPath = api.il2cpp_class_get_field_from_name(ic, "TransformPath");
+                fMeshPath = api.il2cpp_class_get_field_from_name(ic, "MeshResPath");
+                fLodTag = api.il2cpp_class_get_field_from_name(ic, "lodTag");
+                if (!fTfPath || !fMeshPath) break;
+            }
+            Obj svTf = nullptr, svMesh = nullptr, svTag = nullptr;
+            api.il2cpp_field_get_value(it, fTfPath, &svTf);
+            api.il2cpp_field_get_value(it, fMeshPath, &svMesh);
+            if (fLodTag) api.il2cpp_field_get_value(it, fLodTag, &svTag);
+            if (!svTf || !svMesh) continue;
+            std::string tfPath = api.String(svTf);
+            std::string meshPath = api.String(svMesh);
+            std::string lodTag = svTag ? GflRoster::Lower(api.String(svTag)) : "";
+            if (tfPath.empty() || meshPath.empty()) continue;
+
+            // Skip low-LOD / lodm0 / dorm meshes
+            std::string lowTf = GflRoster::Lower(tfPath);
+            if (lodTag == "lod1" || lodTag == "lod2" || lodTag == "lod3" || lodTag == "lodm0") continue;
+            if (lowTf.find("_lod1") != std::string::npos || lowTf.find("_lod2") != std::string::npos ||
+                lowTf.find("_lod3") != std::string::npos || lowTf.find("_lodm0") != std::string::npos ||
+                lowTf.find("_dorm") != std::string::npos) continue;
+
+            // Match SMR by exact name (or basename after '/')
+            std::string lookup = lowTf;
+            auto sl = lookup.rfind('/');
+            if (sl != std::string::npos && sl + 1 < lookup.size()) lookup = lookup.substr(sl + 1);
+            auto smrIt = smrByLower.find(lookup);
+            if (smrIt == smrByLower.end() || !Alive(smrIt->second)) continue;
+
+            // Skip SMRs that already have a valid mesh
+            Obj curMesh = nullptr;
+            try { curMesh = api.Call(m.smrSharedMesh, smrIt->second); } catch (...) {}
+            if (Alive(curMesh)) continue;
+
+            targets.push_back({smrIt->second, {tfPath, meshPath}});
+        }
+    } catch (...) {}
+
+    if (targets.empty()) return 0;
+
+    // 3. Locate & start async Addressables ProvideResource for each missing Mesh!
+    int queued = 0;
+    try {
+        Obj locatorsObj = api.Call(m.addrLocators);
+        Obj resMgr = api.Call(m.addrResMgr);
+        if (!locatorsObj || !resMgr) return 0;
+
+        std::vector<Obj> locatorList;
+        ForEachEnumerable(locatorsObj, [&](Obj loc) { locatorList.push_back(loc); });
+        if (locatorList.empty()) return 0;
+
+        for (const auto& [smr, paths] : targets) {
+            const std::string& tfPath = paths.first;
+            const std::string& meshPath = paths.second;
+            std::string hashKey = GflRoster::Md5Utf16DashHex(meshPath);
+
+            Obj foundLoc = nullptr;
+            for (const std::string& candidateKey : {hashKey, meshPath}) {
+                Obj kObj = api.il2cpp_string_new(candidateKey.c_str());
+                if (!kObj) continue;
+                for (Obj locator : locatorList) {
+                    Obj outList = nullptr;
+                    void* locArgs[]{kObj, m.meshType, &outList};
+                    bool found = false;
+                    try { found = api.ValueVirtual<bool>(m.locLocate, locator, locArgs); } catch (...) {}
+                    if (!found || !outList) {
+                        outList = nullptr;
+                        void* anyArgs[]{kObj, nullptr, &outList};
+                        try { found = api.ValueVirtual<bool>(m.locLocate, locator, anyArgs); } catch (...) {}
+                    }
+                    if (!found || !outList) continue;
+                    if (m.listGetItem) {
+                        int idx0 = 0;
+                        void* ia[]{&idx0};
+                        try { foundLoc = api.CallVirtual(m.listGetItem, outList, ia); } catch (...) {}
+                    }
+                    if (foundLoc) break;
+                }
+                if (foundLoc) break;
+            }
+            if (!foundLoc) continue;
+
+            bool releaseOnFail = true;
+            void* pArgs[]{foundLoc, m.meshType, &releaseOnFail};
+            Obj boxedOp = nullptr;
+            try { boxedOp = api.Call(m.resProvide, resMgr, pArgs); } catch (...) {}
+            if (!boxedOp) continue;
+
+            pendingMeshLoads.push_back({Handle(boxedOp), Handle(smr), tfPath, GetTickCount64()});
+            ++queued;
+        }
+    } catch (const std::exception& ex) {
+        Log(std::string("StreamModularMeshesViaAddressables error: ") + ex.what());
+    }
+
+    Log("StreamModularMeshesViaAddressables: queued " + std::to_string(queued) + "/" +
+        std::to_string(targets.size()) + " missing meshes");
+    return queued;
+}
+
+void PumpPendingMeshLoads() {
+    if (pendingMeshLoads.empty()) return;
+    bool anyBound = false;
+    ULONGLONG now = GetTickCount64();
+
+    for (auto it = pendingMeshLoads.begin(); it != pendingMeshLoads.end(); ) {
+        Obj boxed = it->boxedHandle.Get();
+        Obj smr = it->smrHandle.Get();
+        if (!boxed || !Alive(smr) || (now - it->startedAt > 20000)) {
+            it = pendingMeshLoads.erase(it);
+            continue;
+        }
+        try {
+            void* unboxed = api.il2cpp_object_unbox(boxed);
+            if (!api.Value<bool>(m.opIsDone, unboxed)) {
+                ++it;
+                continue;
+            }
+            Obj meshObj = api.Call(m.opResult, unboxed);
+            if (Alive(meshObj) && m.smrSetSharedMesh) {
+                void* a[]{meshObj};
+                api.Call(m.smrSetSharedMesh, smr, a);
+                int vc = m.meshVertCount ? api.Value<int>(m.meshVertCount, meshObj) : -1;
+                loadedAddrOps.push_back(std::move(it->boxedHandle));
+                Log("Addressables mesh bound: " + it->smrName + " verts=" + std::to_string(vc));
+                anyBound = true;
+            } else {
+                Log("Addressables mesh load done but null: " + it->smrName);
+            }
+            it = pendingMeshLoads.erase(it);
+        } catch (const std::exception& ex) {
+            Log("PumpPendingMeshLoads err (" + it->smrName + "): " + std::string(ex.what()).substr(0, 100));
+            it = pendingMeshLoads.erase(it);
+        }
+    }
+
+    if (anyBound) {
+        RefreshSpawnedModularSlots();
+    }
+}
+
+void ReloadModularMeshesForSpawned() {
+    Obj go = spawnedGo.Get();
+    Obj anim = spawnedAnim.Get();
+    if (!Alive(go) || !Alive(anim) || !m.goGetComponents || !m.compType) return;
+    Obj rmr = nullptr;
+    try {
+        void* ca[]{m.compType};
+        Obj carr = api.Call(m.goGetComponents, go, ca);
+        if (carr) {
+            auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
+            auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
+            for (size_t k = 0; k < std::min<size_t>(cn, 48); ++k) {
+                if (!Alive(cp[k])) continue;
+                const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
+                if (clsn && std::string(clsn) == "RoleMeshRes") { rmr = cp[k]; break; }
+            }
+        }
+    } catch (...) {}
+    int queued = StreamModularMeshesViaAddressables(go, anim, rmr);
+    RefreshSpawnedModularSlots();
+    spawnStatus = "已向磁碟請求載入 " + std::to_string(queued) + " 個可替換部件網格…";
+    statusMessage = spawnStatus;
+}
+
 bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid, bool selectAsTarget) {
     if (!Alive(templateGo)) return false;
 
@@ -3289,6 +4088,7 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
     // Disable only Ragdoll/IK scripts, keep RoleMeshRes & LODCustomGroup enabled, and trigger LOD0 mesh streaming!
     int disabledScripts = 0;
     Obj lodGroupComp = nullptr;
+    Obj rmrComp = nullptr;
     Obj repModelComp = nullptr;
     if (m.goGetComponents && m.compType && m.behSetEnabled && api.il2cpp_class_get_name) {
         try {
@@ -3308,15 +4108,13 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                         lodGroupComp = cp[k];
                         try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
                     } else if (cnStr == "RoleMeshRes") {
+                        rmrComp = cp[k];
                         try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
                     } else if (cnStr == "ReplaceableModel") {
                         repModelComp = cp[k];
                         try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
-                        // Initialize ReplaceableModel:
-                        //   1) BindGo(cloneGo)
-                        //   2) InitParts(0, 0, ModelConfigId + 1,000,000)
-                        //   3) Find & invoke the parameterless Init() that populates IPENMNKAKJI (Dictionary<string, SMR>)
-                        //      so EquipPart(groupId, p1ListId) no longer throws NullReferenceException!
+                        // Step 1: BindGo(cloneGo) + HPBMDIJIDPN() (populates IPENMNKAKJI with all modular SMRs!)
+                        // Step 2: InitParts(0, 0, ModelConfigId + 1,000,000)
                         if (api.il2cpp_class_get_methods && api.il2cpp_method_get_param_count &&
                             api.il2cpp_method_get_param && api.il2cpp_method_get_return_type && api.il2cpp_type_get_name &&
                             api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_value) {
@@ -3333,8 +4131,7 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                                 return mc ? api.Value<int>(mc, val) : -1;
                             };
 
-                            Method mBindGo = nullptr, mInitParts = nullptr, mEquipPart = nullptr;
-                            std::vector<std::pair<std::string, Method>> zeroArgVoids;
+                            Method mBindGo = nullptr, mInitParts = nullptr, mInitDict = nullptr;
                             void* miter = nullptr;
                             while (Method meth = api.il2cpp_class_get_methods(rCls, &miter)) {
                                 const char* mn = api.il2cpp_method_get_name ? api.il2cpp_method_get_name(meth) : "";
@@ -3343,23 +4140,11 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                                 const char* rn = rt ? api.il2cpp_type_get_name(rt) : nullptr;
                                 if (!rn || std::string(rn) != "System.Void") continue;
                                 uint32_t pc = api.il2cpp_method_get_param_count(meth);
-                                if (pc == 0) {
-                                    if (mns != ".ctor" && mns != ".cctor" && mns != "OnDestroy" &&
-                                        mns != "LGOGHPFFPAB" && mns != "Finalize") {
-                                        zeroArgVoids.push_back({mns, meth});
-                                    }
-                                } else if (pc == 1) {
+                                if (pc == 0 && mns == "HPBMDIJIDPN") mInitDict = meth;
+                                else if (pc == 1) {
                                     Obj p0 = api.il2cpp_method_get_param(meth, 0);
                                     const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
                                     if (p0n && std::string(p0n) == "UnityEngine.GameObject") mBindGo = meth;
-                                } else if (pc == 2) {
-                                    Obj p0 = api.il2cpp_method_get_param(meth, 0);
-                                    Obj p1 = api.il2cpp_method_get_param(meth, 1);
-                                    const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
-                                    const char* p1n = p1 ? api.il2cpp_type_get_name(p1) : nullptr;
-                                    if (p0n && p1n && std::string(p0n) == "System.UInt32" && std::string(p1n) == "System.UInt32") {
-                                        mEquipPart = meth;
-                                    }
                                 } else if (pc == 3) {
                                     Obj p2 = api.il2cpp_method_get_param(meth, 2);
                                     const char* p2n = p2 ? api.il2cpp_type_get_name(p2) : nullptr;
@@ -3371,6 +4156,17 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                                 void* ba[]{cloneGo};
                                 try { api.Call(mBindGo, cp[k], ba); } catch (...) {}
                             }
+                            if (mInitDict) {
+                                try { api.Call(mInitDict, cp[k]); } catch (...) {}
+                            }
+                            // Set ReplaceableModel._lodLevel = "lod0" (was empty string "" by default!)
+                            if (api.il2cpp_field_set_value && api.il2cpp_string_new) {
+                                Obj fLodLvl = api.il2cpp_class_get_field_from_name(rCls, "_lodLevel");
+                                if (fLodLvl) {
+                                    Obj lod0Str = api.il2cpp_string_new("lod0");
+                                    if (lod0Str) api.il2cpp_field_set_value(cp[k], fLodLvl, lod0Str);
+                                }
+                            }
                             auto idIt = tableModelConfigIds.find(matchedCid);
                             uint32_t partsTypeId = (idIt != tableModelConfigIds.end() && idIt->second > 0) ? (idIt->second + 1000000u) : 0;
                             if (mInitParts && partsTypeId > 0) {
@@ -3378,48 +4174,9 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                                 void* ra[]{&e0, &e1, &partsTypeId};
                                 try { api.Call(mInitParts, cp[k], ra); } catch (...) {}
                             }
-
-                            // If IPENMNKAKJI is still empty, locate & invoke the zero-arg Init() method on ReplaceableModel!
-                            if (dictCount(fIpen) <= 0) {
-                                for (const auto& [mname, meth] : zeroArgVoids) {
-                                    try {
-                                        api.Call(meth, cp[k]);
-                                        int cIpen = dictCount(fIpen);
-                                        int cEiio = dictCount(fEiio);
-                                        Log("ReplaceableModel." + mname + "() -> ipen=" + std::to_string(cIpen) + " eiio=" + std::to_string(cEiio));
-                                        if (cIpen > 0) break;
-                                    } catch (const std::exception& ex) {
-                                        Log("ReplaceableModel." + mname + "() err: " + std::string(ex.what()).substr(0, 80));
-                                    }
-                                }
-                            }
-
-                            // Re-run InitParts + EquipPart now that IPENMNKAKJI is populated!
-                            if (dictCount(fIpen) > 0 && partsTypeId > 0) {
-                                if (mInitParts) {
-                                    int e0 = 0, e1 = 0;
-                                    void* ra[]{&e0, &e1, &partsTypeId};
-                                    try { api.Call(mInitParts, cp[k], ra); } catch (...) {}
-                                }
-                                if (mEquipPart) {
-                                    auto gIt = tablePartsTypeGroups.find(partsTypeId);
-                                    if (gIt != tablePartsTypeGroups.end()) {
-                                        int equipped = 0;
-                                        for (uint32_t gid : gIt->second) {
-                                            uint32_t p1ListId = gid * 100u + 1u;
-                                            void* ea[]{&gid, &p1ListId};
-                                            try {
-                                                api.Call(mEquipPart, cp[k], ea);
-                                                ++equipped;
-                                            } catch (const std::exception& ex) {
-                                                Log("ReplaceableModel PreLOD EquipPart(" + std::to_string(gid) + ") err: " + std::string(ex.what()).substr(0, 80));
-                                            }
-                                        }
-                                        Log("ReplaceableModel PreLOD EquipPart(" + std::to_string(equipped) + "/" + std::to_string(gIt->second.size()) +
-                                            ") ipen=" + std::to_string(dictCount(fIpen)) + " eiio=" + std::to_string(dictCount(fEiio)));
-                                    }
-                                }
-                            }
+                            Log("ReplaceableModel Init: ipen=" + std::to_string(dictCount(fIpen)) +
+                                " eiio=" + std::to_string(dictCount(fEiio)) +
+                                " partsTypeId=" + std::to_string(partsTypeId));
                         }
                     } else if (cnStr == "BoneShakeCtrl" || cnStr == "RagdollManagerGen" || cnStr == "RagdollMonitor") {
                         // Keep native hair/chest/cloth physics components enabled!
@@ -3528,6 +4285,11 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
         } catch (...) {}
     }
 
+    // Register ALL _P1_/_P2_/_P3_ SMRs into RoleMeshRes.TransformPath2SkinMeshRenderer BEFORE LODCustomGroup streams!
+    if (Alive(rmrComp) && Alive(repModelComp)) {
+        TryRegisterAndBindModularMeshes(cloneGo, cloneTf, cloneAnim, rmrComp, repModelComp, true, false, false);
+    }
+
     // Trigger GFL2 LODCustomGroup -> RoleMeshRes to stream LOD 0 meshes from Addressables!
     std::string lodTriggerLog = "none";
     if (Alive(lodGroupComp) && api.il2cpp_class_get_methods && api.il2cpp_method_get_param_count &&
@@ -3577,103 +4339,11 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
             try { api.Call(mSetLod4, lodGroupComp, a); lodTriggerLog += "SetLod4(0,1,1)=ok "; }
             catch (const std::exception& ex) { lodTriggerLog += std::string("SetLod4=err(") + ex.what() + ") "; }
         }
-        if (!p1Names.empty() && mLoadExtraSet && api.il2cpp_object_new && api.il2cpp_string_new) {
-            try {
-                // Obtain HashSet<string> class without il2cpp_class_from_type (which is obfuscated in GFL2):
-                // inspect LODCustomGroup's own HashSet<string> field to grab its live Il2CppClass*!
-                Obj hsCls = nullptr;
-                if (api.il2cpp_class_from_type && extraSetType) {
-                    hsCls = api.il2cpp_class_from_type(extraSetType);
-                }
-                if (!hsCls && api.il2cpp_class_get_fields && api.il2cpp_field_get_type && api.il2cpp_field_get_value) {
-                    void* fiter = nullptr;
-                    while (Obj fld = api.il2cpp_class_get_fields(lodCls, &fiter)) {
-                        Obj ft = api.il2cpp_field_get_type(fld);
-                        const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : nullptr;
-                        if (ftn && std::string(ftn) == "System.Collections.Generic.HashSet<System.String>") {
-                            Obj existing = nullptr;
-                            api.il2cpp_field_get_value(lodGroupComp, fld, &existing);
-                            if (existing) {
-                                hsCls = api.il2cpp_object_get_class(existing);
-                                break;
-                            }
-                        }
-                    }
-                }
-                Method hsCtor = hsCls ? api.TryGet(hsCls, ".ctor", 0) : nullptr;
-                Method hsAdd = hsCls ? api.TryGet(hsCls, "Add", 1) : nullptr;
-                if (hsCls && hsCtor && hsAdd) {
-                    Obj hs = api.il2cpp_object_new(hsCls);
-                    api.Call(hsCtor, hs);
-                    for (const auto& nm : p1Names) {
-                        Obj s = api.il2cpp_string_new(nm.c_str());
-                        if (s) { void* addArgs[]{s}; api.Call(hsAdd, hs, addArgs); }
-                    }
-                    for (const auto& sk : p1ShortKeys) {
-                        Obj s = api.il2cpp_string_new(sk.c_str());
-                        if (s) { void* addArgs[]{s}; api.Call(hsAdd, hs, addArgs); }
-                    }
-                    Obj nullAct = nullptr;
-                    void* a[]{hs, nullAct};
-                    api.Call(mLoadExtraSet, lodGroupComp, a);
-                    lodTriggerLog += "LoadExtra(" + std::to_string(p1Names.size()) + ")=ok";
-                } else {
-                    lodTriggerLog += "LoadExtra=noHsCls";
-                }
-            } catch (const std::exception& ex) {
-                lodTriggerLog += std::string("LoadExtra=err(") + ex.what() + ")";
-            }
-        }
         Log("LODCustomGroup trigger for " + matchedCid + ": " + lodTriggerLog);
 
-        // Step 4 & 5: Now that LODCustomGroup has set _lodLevel="lod0" and initialized RoleMeshRes,
-        // equip default P1 part in every PartsGroup via ReplaceableModel.EquipPart(groupId, groupId*100+1),
-        // then re-trigger LODCustomGroup ForceSwitchLOD(0) to stream the newly equipped P1 meshes!
-        if (Alive(repModelComp)) {
-            auto idIt = tableModelConfigIds.find(matchedCid);
-            if (idIt != tableModelConfigIds.end() && idIt->second > 0) {
-                uint32_t partsTypeId = idIt->second + 1000000u;
-                auto gIt = tablePartsTypeGroups.find(partsTypeId);
-                if (gIt != tablePartsTypeGroups.end()) {
-                    Obj rCls = api.il2cpp_object_get_class(repModelComp);
-                    Method mEquipPart = nullptr;
-                    void* riter = nullptr;
-                    while (Method meth = api.il2cpp_class_get_methods(rCls, &riter)) {
-                        Obj rt = api.il2cpp_method_get_return_type(meth);
-                        const char* rn = rt ? api.il2cpp_type_get_name(rt) : nullptr;
-                        if (!rn || std::string(rn) != "System.Void") continue;
-                        if (api.il2cpp_method_get_param_count(meth) == 2) {
-                            Obj p0 = api.il2cpp_method_get_param(meth, 0);
-                            Obj p1 = api.il2cpp_method_get_param(meth, 1);
-                            const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
-                            const char* p1n = p1 ? api.il2cpp_type_get_name(p1) : nullptr;
-                            if (p0n && p1n && std::string(p0n) == "System.UInt32" && std::string(p1n) == "System.UInt32") {
-                                mEquipPart = meth;
-                                break;
-                            }
-                        }
-                    }
-                    if (mEquipPart) {
-                        int equipped = 0;
-                        for (uint32_t gid : gIt->second) {
-                            uint32_t p1ListId = gid * 100u + 1u;
-                            void* ea[]{&gid, &p1ListId};
-                            try {
-                                api.Call(mEquipPart, repModelComp, ea);
-                                ++equipped;
-                            } catch (const std::exception& ex) {
-                                Log(std::string("ReplaceableModel PostLOD EquipPart(") + std::to_string(gid) + "," + std::to_string(p1ListId) + ") err: " + ex.what());
-                            }
-                        }
-                        Log("ReplaceableModel PostLOD EquipPart(" + std::to_string(equipped) + "/" + std::to_string(gIt->second.size()) + ")=ok for " + matchedCid);
-                        if (equipped > 0 && mSetLod4) {
-                            int lod0 = 0; bool b1 = true, b2 = true; Obj nullAct = nullptr;
-                            void* a[]{&lod0, &b1, &b2, nullAct};
-                            try { api.Call(mSetLod4, lodGroupComp, a); } catch (...) {}
-                        }
-                    }
-                }
-            }
+        // Universal direct Addressables Mesh streaming for ALL missing modular (_P1_/_P2_/_P3_) meshes via MeshResBase.MeshResList!
+        if (Alive(rmrComp)) {
+            StreamModularMeshesViaAddressables(cloneGo, cloneAnim, rmrComp);
         }
     }
 
@@ -3766,6 +4436,7 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
     }
     spawnStatus = "已生成於鏡頭前並設為目標：" + GflRoster::DisplayName(matchedCid);
     statusMessage = spawnStatus;
+    RefreshSpawnedModularSlots();
     Log("Spawned character: " + matchedCid + " id=" + std::to_string(cloneId) +
         " freecam=" + std::to_string(freeCamEnabled ? 1 : 0) +
         " cam=" + camName + " mask=" + std::to_string(camMask) +
@@ -3831,78 +4502,29 @@ void PumpSpawnCheck() {
                     std::wstring perChar = L"spawn_post_" + std::wstring(spawnedIdentity.begin(), spawnedIdentity.end()) + L".txt";
                     WriteFile(perChar.c_str(), postOut.str());
                 }
-                // Dump live RoleMeshRes & ReplaceableModel internals when ReplaceableModel is present (safe try/catch per field!)
+                // Bind any async-loaded modular meshes from RoleMeshRes.LoadedMeshDict and dump full crash-free diagnostics
                 try {
-                if (m.goGetComponents && m.compType && api.il2cpp_class_get_fields && api.il2cpp_field_get_value) {
-                    void* ca[]{m.compType};
-                    Obj carr = api.Call(m.goGetComponents, go, ca);
-                    if (carr) {
-                        auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
-                        auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
-                        Obj rmr = nullptr, rep = nullptr;
-                        for (size_t k = 0; k < std::min<size_t>(cn, 48); ++k) {
-                            if (!Alive(cp[k])) continue;
-                            const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
-                            if (!clsn) continue;
-                            if (std::string(clsn) == "RoleMeshRes") rmr = cp[k];
-                            else if (std::string(clsn) == "ReplaceableModel") rep = cp[k];
-                        }
-                        if (Alive(rep) && Alive(rmr)) {
-                            std::ostringstream mo;
-                            mo << "=== MODULAR MESH STATE (" << spawnedIdentity << ") ===\n";
-                            Obj rmrCls = api.il2cpp_object_get_class(rmr);
-                            void* fiter = nullptr;
-                            while (Obj fld = api.il2cpp_class_get_fields(rmrCls, &fiter)) {
-                                const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
-                                Obj ft = api.il2cpp_field_get_type ? api.il2cpp_field_get_type(fld) : nullptr;
-                                const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : "?";
-                                mo << "RoleMeshRes." << (fn ? fn : "?") << " [" << (ftn ? ftn : "?") << "]:";
-                                try {
-                                    Obj val = nullptr;
-                                    api.il2cpp_field_get_value(rmr, fld, &val);
-                                    if (!val) { mo << " null\n"; continue; }
-                                    Obj vCls = api.il2cpp_object_get_class(val);
-                                    Method mCount = vCls ? api.TryGet(vCls, "get_Count", 0) : nullptr;
-                                    if (mCount) {
-                                        int cnt = api.Value<int>(mCount, val);
-                                        mo << " count=" << cnt;
-                                        Method mKeys = api.TryGet(vCls, "get_Keys", 0);
-                                        if (mKeys && cnt > 0) {
-                                            Obj keysObj = api.Call(mKeys, val);
-                                            int shown = 0;
-                                            ForEachEnumerable(keysObj, [&](Obj item) {
-                                                if (shown++ < 40) mo << "\n    key=" << api.String(item);
-                                            });
-                                        }
-                                    }
-                                } catch (...) { mo << " <err>"; }
-                                mo << "\n";
+                    if (m.goGetComponents && m.compType && api.il2cpp_class_get_name) {
+                        void* ca[]{m.compType};
+                        Obj carr = api.Call(m.goGetComponents, go, ca);
+                        if (carr) {
+                            auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
+                            auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
+                            Obj rmr = nullptr, rep = nullptr;
+                            for (size_t k = 0; k < std::min<size_t>(cn, 48); ++k) {
+                                if (!Alive(cp[k])) continue;
+                                const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
+                                if (!clsn) continue;
+                                if (std::string(clsn) == "RoleMeshRes") rmr = cp[k];
+                                else if (std::string(clsn) == "ReplaceableModel") rep = cp[k];
                             }
-                            Obj repCls = api.il2cpp_object_get_class(rep);
-                            void* rf = nullptr;
-                            while (Obj fld = api.il2cpp_class_get_fields(repCls, &rf)) {
-                                const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
-                                if (!fn) continue;
-                                std::string fns(fn);
-                                if (fns == "LodStringList" || fns == "allReplaceableMeshList" || fns == "_lodLevel" || fns == "IPENMNKAKJI" || fns == "EIIOPINIOAG") {
-                                    mo << "ReplaceableModel." << fns << ":";
-                                    try {
-                                        Obj val = nullptr;
-                                        api.il2cpp_field_get_value(rep, fld, &val);
-                                        if (!val) { mo << " null\n"; continue; }
-                                        if (fns == "_lodLevel") { mo << " \"" << api.String(val) << "\"\n"; continue; }
-                                        Obj vCls = api.il2cpp_object_get_class(val);
-                                        Method mCount = vCls ? api.TryGet(vCls, "get_Count", 0) : nullptr;
-                                        int cnt = mCount ? api.Value<int>(mCount, val) : -1;
-                                        mo << " count=" << cnt;
-                                    } catch (...) { mo << " <err>"; }
-                                    mo << "\n";
-                                }
+                            if (Alive(rep) && Alive(rmr)) {
+                                Obj rootTf = api.Call(m.goTransform, go);
+                                TryRegisterAndBindModularMeshes(go, rootTf, anim, rmr, rep, false, true, true);
                             }
-                            WriteFile(L"modular_mesh_debug.txt", mo.str());
                         }
                     }
-                }
+                    RefreshSpawnedModularSlots();
                 } catch (...) {}
             }
         }
@@ -4625,6 +5247,36 @@ void ProcessCommand(const GflPanel::Command& cmd) {
     case A::SpawnRemove:
         RemoveSpawnedCharacter();
         break;
+    case A::ModularSelectSlot:
+        ApplyModularSlotVariant(cmd.text, cmd.index);
+        break;
+    case A::ModularCycleSlot: {
+        if (cmd.index >= 0 && size_t(cmd.index) < spawnedModularSlots.size()) {
+            const auto& sl = spawnedModularSlots[size_t(cmd.index)];
+            int nextVar = 0;
+            if (sl.activeVariant <= 0 && !sl.variants.empty()) {
+                nextVar = sl.variants.front();
+            } else {
+                bool found = false;
+                for (size_t i = 0; i < sl.variants.size(); ++i) {
+                    if (sl.variants[i] == sl.activeVariant) {
+                        nextVar = (i + 1 < sl.variants.size()) ? sl.variants[i + 1] : 0;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found && !sl.variants.empty()) nextVar = sl.variants.front();
+            }
+            ApplyModularSlotVariant(sl.slotKey, nextVar);
+        }
+        break;
+    }
+    case A::ModularSetAll:
+        ApplyModularSlotVariant("", cmd.index);
+        break;
+    case A::ModularReloadMeshes:
+        ReloadModularMeshesForSpawned();
+        break;
     case A::WhitelistToggle:
         rosterWhitelist.Toggle(cmd.text);
         break;
@@ -4725,6 +5377,7 @@ void PublishSnapshot() {
     s.skinBindings = rosterWhitelist.skinBindings;
     s.masterSpawned = Alive(masterGo.Get());
     s.masterStatus = masterStatus;
+    s.modularSlots = spawnedModularSlots;
 
     std::lock_guard<std::mutex> lock(uiMutex);
     uiSnapshot = std::move(s);
@@ -4759,6 +5412,7 @@ void Tick() {
         for (const auto& cmd : batch) ProcessCommand(cmd);
 
         PumpPendingAddressableLoad();
+        PumpPendingMeshLoads();
         PumpSpawnCheck();
         PumpNumpadHotkeys();
         ApplyPoseAndBones(dt);

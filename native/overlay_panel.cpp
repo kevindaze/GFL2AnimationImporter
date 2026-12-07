@@ -49,7 +49,7 @@ std::map<std::string, bool> groups{
     {"secCalibration", true}, {"grpPairList", true}, {"grpPartnerCal", true}, {"grpMasterCal", true},
     {"secPresets", true}, {"grpSlotList", false},
     {"secBones", true}, {"secFreecam", true},
-    {"secExtModels", true}, {"secMaster", true}, {"secSpawn", true}, {"secWhitelist", false},
+    {"secExtModels", true}, {"secMaster", true}, {"secSpawn", true}, {"secModularParts", true}, {"secWhitelist", false},
     {"grpTrim", false}, {"grpMasterTrim", false}
 };
 
@@ -658,6 +658,41 @@ void BuildRows() {
             AddNotice(Wide(snap.spawnStatus));
             AddNotice(L(L"右側選擇時裝即自動綁定至該母模型；其他選單只列母模型名稱並依綁定時裝生成。",
                         L"Choosing a skin binds it to the base character; other menus list base names only."));
+        }
+        if (!snap.modularSlots.empty() &&
+            AddSection("secModularParts", L(L"可替換部件（即時切換）", L"Replaceable Parts (Live Switch)"))) {
+            bool hasP2 = false, hasP3 = false;
+            for (const auto& sl : snap.modularSlots) {
+                for (int v : sl.variants) {
+                    if (v == 2) hasP2 = true;
+                    if (v == 3) hasP3 = true;
+                }
+            }
+            if (hasP2) {
+                AddPairRow(L(L"全部套用 P1", L"All P1"), Action::ModularSetAll,
+                           L(L"全部套用 P2", L"All P2"), Action::ModularSetAll, 1);
+                rows.back().rightIndex = 2;
+            }
+            if (hasP3) {
+                AddPairRow(L(L"全部套用 P3", L"All P3"), Action::ModularSetAll,
+                           L(L"重載部件網格", L"Reload Part Meshes"), Action::ModularReloadMeshes, 3);
+            } else {
+                AddRow(L(L"重載部件網格", L"Reload Part Meshes"), Action::ModularReloadMeshes);
+            }
+            for (size_t si = 0; si < snap.modularSlots.size(); ++si) {
+                const auto& sl = snap.modularSlots[si];
+                std::wstring vStr = (sl.activeVariant <= 0)
+                    ? std::wstring(L(L"隱藏", L"Hidden"))
+                    : (L"P" + std::to_wstring(sl.activeVariant));
+                std::wstring meshTag = (sl.activeVariant <= 0)
+                    ? L""
+                    : (sl.loadedVerts > 0 ? (L" ✓") : std::wstring(L(L" (無網格)", L" (0v)")));
+                std::wstring leftLbl = Wide(sl.label) + L"：" + vStr + meshTag + L" ▼";
+                AddPairRow(leftLbl, Action::ModularSelectSlot,
+                           L(L"切換下一個", L"Next Variant"), Action::ModularCycleSlot, int(si));
+                rows.back().rightIndex = int(si);
+                rows.back().key = sl.slotKey;
+            }
         }
         if (AddSection("secWhitelist", L(L"角色白名單（母模型）", L"Character Whitelist (Base)"))) {
             AddRow(L(L"儲存白名單與時裝綁定", L"Save Whitelist & Bindings"), Action::WhitelistSave);
@@ -1315,6 +1350,27 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
                 DestroyMenu(menu);
                 if (chosen > 0 && chosen <= skinIds.size() && executeCmd) {
                     executeCmd({Action::SpawnSelectSkin, 0, 0.f, skinIds[chosen - 1]});
+                }
+            }
+        } else if (act == Action::ModularSelectSlot) {
+            if (row.index >= 0 && size_t(row.index) < snap.modularSlots.size()) {
+                const auto& sl = snap.modularSlots[size_t(row.index)];
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    // Menu ID = variant + 100 (so 100 = hidden, 101 = P1, 102 = P2, 103 = P3...)
+                    for (int v : sl.variants) {
+                        std::wstring lbl = L"P" + std::to_wstring(v);
+                        AppendMenuW(menu, MF_STRING | (sl.activeVariant == v ? MF_CHECKED : 0), UINT_PTR(100 + v), lbl.c_str());
+                    }
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING | (sl.activeVariant == 0 ? MF_CHECKED : 0), 100, L(L"隱藏此部件", L"Hide Part"));
+                    POINT pt{12 + row.depth * 12, row.y + row.rowHeight};
+                    ClientToScreen(wnd, &pt);
+                    auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+                    DestroyMenu(menu);
+                    if (chosen >= 100 && executeCmd) {
+                        executeCmd({Action::ModularSelectSlot, int(chosen - 100), 0.f, sl.slotKey});
+                    }
                 }
             }
         } else if (act == Action::FreeCamHotkey) {

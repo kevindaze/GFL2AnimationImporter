@@ -82,6 +82,10 @@ enum class Action {
     SpawnRemove,
     SpawnMasterRyu,
     RemoveMasterRyu,
+    ModularSelectSlot,
+    ModularCycleSlot,
+    ModularSetAll,
+    ModularReloadMeshes,
     WhitelistToggle,
     WhitelistSave,
     UiMode
@@ -154,6 +158,14 @@ struct RosterInfo {
     bool enabled = true;
 };
 
+struct ModularPartSlotInfo {
+    std::string slotKey;       // e.g. "head", "cloth", "body", "hip"
+    std::string label;         // e.g. "頭部 (head)"
+    std::vector<int> variants; // available P-numbers, e.g. {1, 2, 3}
+    int activeVariant = 1;     // 0 = hidden, 1 = P1, 2 = P2, 3 = P3...
+    int loadedVerts = 0;       // vertex count of active variant's SMRs
+};
+
 struct Snapshot {
     bool ready = false;
     bool hasConnected = false;
@@ -224,6 +236,7 @@ struct Snapshot {
     std::string importTargetId;
     bool masterSpawned = false;
     std::string masterStatus = "未生成主控角色 (Ryu MMD)";
+    std::vector<ModularPartSlotInfo> modularSlots;
 };
 
 using ReadFn = Snapshot(*)();

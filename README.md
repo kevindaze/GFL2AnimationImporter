@@ -1,64 +1,152 @@
-# 少女前線 2：角色姿勢啟動器
+# GFL2 Animation Importer（少女前線 2 動畫匯入與角色互動工具）
 
-實驗版 0.6（原生渲染回呼）。目標是在整備／角色預覽或休息室選擇一位角色，控制左手、右手或雙手舉起，並可恢復原動作。
+> 版本：**v1.0.0** ｜ 平台：**Windows x64**（純原生 C++20 獨立執行檔，無需安裝 .NET）
 
-**0.6 已通過編譯及離線測試，遊戲內掃描與舉手待驗證。** 本版透過 Unity Application.InvokeOnBeforeRender 原生入口在主執行緒掃描，並停用自訂 managed assembly 的啟動呼叫。以下為歷史診斷紀錄。 0.5 日誌確認 assembly 已載入，但第 7 階段呼叫元件啟動方法發生原生錯誤，沒有進入 managed 日誌或掃描。0.6 改為無參數入口，透過反射執行，並加入完整錯誤位址及 minidump；此版優先驗證元件能否啟動。0.4 的控制器 hook 曾啟用，但沒有收到預期回呼。
+本工具為《少女前線 2：追放》（`GF2_Exilium.exe`）專用的原生動畫匯入與角色展示輔助模組，支援在遊戲內匯入 `.vmd`／`.fbx` 動作、雙人互動配對、直接從遊戲磁碟生成全角色與時裝、即時切換可替換部件、搭配 3DMigoto／DollMI 外型 Mod，以及內建自由相機與骨架物理晃動。
 
-## 使用
+---
 
-1. 完整關閉舊遊戲與舊啟動器。以系統管理員身分開啟 `artifacts-v0.6\GFL2.Launcher.exe`，保留同資料夾的所有 DLL。
-2. 按「① 開啟官方啟動器」，正常啟動遊戲、登入並進入主畫面。
-3. 按「② 主畫面就緒後連接」。啟動按鈕不注入模組，也不直接啟動遊戲執行檔。
-4. 開啟「人形」並選擇一位角色，停在整備的 3D 模型畫面，也可以使用休息室。
-5. 按「重新掃描角色」，選擇清單內的角色，依下方完整階層確認目標。清單會包含目前各 scene 的啟用中、帶有 SkinnedMeshRenderer 子物件的 Animator，不再假設角色與整備控制器位於同一 scene。
-6. 選擇手臂與強度，按「舉手」；按「恢復原本動作」取消。
+## 核心功能
 
-關閉啟動器會送出取消指令，需等遊戲下一次更新才會處理。強制終止啟動器不會執行關閉事件，可重新開啟並連接，或重啟遊戲。模組 DLL 與 managed assembly 都不支援行程內熱替換；每次更新須完整重啟遊戲。
+- **動作匯入（VMD / FBX）**：內建原生轉換器 `GFL2.AnimationImport.exe`，支援 MMD `.vmd` 與標準 `.fbx` 動作匯入與時間切片。
+- **雙人互動配對**：支援載入主控模型（Ryu MMD `.pmx`）與遊戲人形伴侶同步播放、精準鏡頭前定位鎖定、位置／旋轉／縮放微調與 9 組快捷槽位（`Num1`–`Num9`）。
+- **全角色與時裝生成**：直接透過遊戲內建 Addressables 系統從磁碟載入角色與時裝（不需場上先有原模型），支援母模型與時裝綁定及白名單管理。
+- **可替換部件即時切換**：自動從磁碟串流載入全遊戲 38 套模組化時裝的 `_P1_`／`_P2_`／`_P3_` 網格，並在「角色生成」下方提供即時分部位切換（`P1`／`P2`／`P3`／`隱藏`）。
+- **整合 3DMigoto／DollMI 外型 Mod**：內建 3DMigoto 執行環境並自動開啟 `gpuSkinning`，可在遊戲內面板直接調整 Mod 外觀參數並一鍵 `F10` 重載。
+- **原生骨架物理**：播放動畫時自動模擬胸部、頭髮、裙擺、緞帶、耳飾等次級物理晃動。
+- **自由相機（Freecam）**：隨時自由移動取景與拍照，支援自訂熱鍵與隱藏介面。
 
-## 新的更新與掃描機制
+---
 
-原生 DLL 只在使用者連接後執行 `GF2_Start`：核對 IL2CPP 核心，連接執行緒，透過 `Assembly.Load(byte[])` 載入 `GFL2.Pose.Managed.dll`，取得 `Entry.Start()` 的反射物件，再執行 `MethodBase.Invoke(null, null)`。路徑與行程 ID 透過遊戲行程內的 `GFL2_POSE_HOME`、`GFL2_POSE_PID` 環境值傳遞，不修改使用者或系統環境設定。
+## 目錄結構與安裝
 
-Managed 入口先註冊 `Application.onBeforeRender`，等待 Unity 主執行緒回呼，再建立持續存在的 `Driver : MonoBehaviour`。每幀掃描指令與姿勢更新由該元件的 `LateUpdate` 處理。此路徑不安裝 0.4 的角色控制器 hook，也沒有新增 managed P/Invoke 宣告。
+請將發佈壓縮檔解壓至**獨立資料夾**（請勿直接放進遊戲主目錄），確保以下檔案位於同一層目錄：
 
-設計依據：[HybridCLR 載入與執行](https://www.hybridclr.cn/en/docs/basic/runhotupdatecodes)、[Unity 2019.4 Application.onBeforeRender](https://docs.unity3d.com/2019.4/Documentation/ScriptReference/Application-onBeforeRender.html)。這些文件證明一般機制；此客戶端的實際支援情況仍需日誌確認。
-
-掃描只處理模型清單，使用者按「舉手」後才修改所選 Animator。骨架使用標準 Humanoid 上臂／前臂／手掌，或常見 Generic 骨名。只覆寫手臂旋轉，不關閉 Animator。上一幀仍由本模組擁有的輸出會先還原基線，避免累積；取消時保留遊戲已更新的旋轉。角色物件失效、停用或更換 scene 時釋放綁定。
-
-## 診斷
-
-| 檔案 | 用途 |
-| --- | --- |
-| `launcher.log` | 行程權限、DLL 載入、明確初始化與啟動器錯誤 |
-| `runtime.log` | IL2CPP 初始化、managed assembly 載入、主執行緒回呼、掃描數量與綁定錯誤 |
-| `native-fault.txt` | 原生錯誤碼、模組位移、指令／暫存器及失敗存取位址 |
-| `native-fault.dmp` | 發生原生錯誤時留在本機的 minidump，包含例外執行緒堆疊以供除錯 |
-| `status.ini` | 狀態、行程 ID、目標角色 ID 與候選數量 |
-| `actors.tsv` | 可選 Animator 的 ID、名稱、Transform 階層 |
-| `scan.txt` | 掃描時的 Animator 階層、skinned 子物件數、Animator enabled 狀態與 scene handle |
-| `bones.txt` | 最近嘗試綁定角色的骨頭完整階層 |
-| `command.ini` | 啟動器送出的開關、角色、手臂、強度與掃描序號 |
-
-`Managed assembly loaded` 只代表程式已載入。出現 `Unity driver created on main thread` 及 `First managed LateUpdate received` 才代表更新元件開始工作。掃描後應出現掃描總數與骨架模型數；若為零，保留 `scan.txt`。若找到模型但骨名不符，保留 `bones.txt`。
-
-若顯示「存取被拒」，關閉模組啟動器，在檔案總管右鍵 `.exe` →「以系統管理員身分執行」，自行完成 Windows 提示後再連接。新版記錄管理員狀態與被拒步驟，不會自動提權或調整系統設定。路徑檢查使用 [QueryFullProcessImageNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) 的有限查詢權限；載入模組仍需要對應的行程權限。
-
-## 適配與建置
-
-- 本機客戶端設定版本：`3.0.5400`。
-- UnityPlayer：`2019.4.40.16762411`。
-- GameAssembly SHA-256：`CB823D7E372BA2741B2732C3E865C076EEF43B0BEC63474BC150862E8D00C7E9`。
-- 遊戲更新後須重新分析；目前拒絕其他 GameAssembly 雜湊。
-- 建置需要 Windows x64、.NET 6 SDK、Visual Studio C++ x64 工具，以及本機遊戲的 reference assemblies。
-
-```powershell
-cd G:\Project\GFL2-mod\GFL2-Launcher
-.\build.ps1 -Test -OutputDirectory artifacts-v0.6
+```text
+gfl2-animation-importer/
+├── GFL2.Launcher.exe          # 獨立啟動器（主入口）
+├── GFL2.LoungePose.dll        # 遊戲內執行期與懸浮面板模組
+├── GFL2.AnimationImport.exe   # VMD / FBX 動作轉換器
+├── 3DMigoto Loader.exe        # 3DMigoto / DollMI 載入器
+├── d3d11.dll                  # 3DMigoto 渲染掛載庫
+├── d3dcompiler_47.dll         # HLSL 編譯庫
+├── d3dx.ini                   # 3DMigoto 設定檔（Hunting 鍵已改為 F11）
+├── Mods/                      # 放置 3DMigoto / DollMI 外型 Mod 的資料夾
+└── models/
+    └── ryu/                   # （選用）放置主控 Ryu MMD .pmx 與貼圖檔
 ```
 
-`build-managed.ps1` 僅把本機 `Codes/*.dll.bytes` 複製到被忽略的 `build/managedrefs`，作為 C# 編譯參考。不修改或重新發佈遊戲程式庫，也不依賴 NuGet 套件。
+> **注意**：3DMigoto 安全限制要求 `Mods\` 必須與 `d3d11.dll`、`d3dx.ini` 位於同一層目錄，請勿任意移動 `Mods\` 位置。
 
-啟動器自我檢查驗證 managed 元件的入口、LateUpdate 簽名、參考程序集及沒有新 P/Invoke，並驗證有限權限路徑查詢、客戶端雜湊、指令格式、原生初始化匯出 RVA，以及單純載入 DLL 不會啟動 Unity 呼叫。舊原生旋轉與共用 hook 測試保留作回歸，但 0.5 的主要掃描／姿勢實作改在 managed 元件；這些原生測試不代表 managed 實機效果。
+---
 
-Better-Endfield 僅作機制參考，未修改該專案或複製其 AGPL 模組程式碼。保留的第三方程式碼為 MinHook，授權見 `native/third_party/minhook/LICENSE.txt`；發行目錄包含 `LICENSE.MinHook.txt`。
+## 快速開始
 
+1. **準備外型 Mod（選用）**：將下載的 3DMigoto／DollMI 角色 Mod 資料夾放入 `Mods\`（若 Mod 有共用貼圖設定如 `Texture.ini`，請一併放入 `Mods\`）。
+2. **準備主控模型（選用）**：若要使用雙人互動主控角色，將 `.pmx` 模型檔與貼圖放入 `models\ryu\`。
+3. **以系統管理員身分執行** `GFL2.Launcher.exe`。
+4. 依啟動器介面步驟操作：
+   - **步驟 1**：選擇遊戲路徑並啟動遊戲（若 `Mods\` 內有 Mod，啟動器會自動檢查並啟用 `globalgamemanagers` 的 `gpuSkinning`，原始檔自動備份至 `data\backups\globalgamemanagers.orig`）。
+   - **步驟 2**：登入遊戲並進入主畫面、整備室或休息室後，點選「連接遊戲」。
+5. 連接成功後，在遊戲內按 **`Num0`** 即可開啟或隱藏懸浮控制面板（右上角可切換繁體中文／English）。
+
+> 模組 DLL 不支援行程內熱替換；每次更新版本請先完整關閉遊戲與舊啟動器，再開啟新版本。
+
+---
+
+## 快捷鍵一覽
+
+| 快捷鍵 | 功能 |
+| --- | --- |
+| `Num0` | 顯示／隱藏遊戲內控制面板 |
+| `X`（可自訂） | 開啟／關閉自由相機（Freecam） |
+| `W / A / S / D` | 自由相機前後左右移動 |
+| `Q / E` | 自由相機下降／上升 |
+| 滑鼠右鍵拖曳 | 自由相機旋轉視角 |
+| `Shift` / 滾輪 | 自由相機加速／調整移動速度 |
+| `Num1` – `Num9` | 快速切換配對預設槽位 1–9 |
+| `F10` | 重載 3DMigoto 外型 Mod 設定 |
+| `F11` | 切換 3DMigoto Hunting 除錯模式 |
+
+---
+
+## 遊戲內面板功能說明
+
+### 1. 動作匯入（Import）
+- 選擇 `.vmd` 或 `.fbx` 動作檔，指定匯入給**伴侶人形**或**主控角色（Ryu）**。
+- 支援動作時間裁切（起始／結束秒數）與自訂名稱，匯入後自動加入動作庫。
+
+### 2. 動畫與配對（Anim & Pairs）
+- **單人播放**：直接從動作庫挑選並播放，支援循環、速度調整與即時拖曳時間軸。
+- **雙人配對**：將主控動作與伴侶動作綁定為一組配對，播放時會自動將兩者移至鏡頭正前方鎖定基準點，避免鏡頭旋轉造成位移漂移。
+- **位置與姿態微調**：可分別微調伴侶與主控的 `X / Y / Z` 偏移、旋轉與縮放，並儲存至快速槽位 `1–9`。
+
+### 3. 骨架調整（Bones）
+- 支援對**伴侶人形**與**主控（Ryu MMD）**的各組骨架（頭、胸、腰、四肢、手指等）進行即時旋轉微調與一鍵歸零。
+- 調整結果可隨配對預設一併儲存與載入。
+
+### 4. 外部模型（Ext Mods）
+- 自動掃描 `Mods\` 內各 Mod `.ini` 的可控變數（如服裝切換、飾品開關等）。
+- 可於面板內即時調整數值並寫入橋接檔（`GAI.ExternalControls.ini`），點選「重載（F10）」立即生效。
+
+### 5. 角色生成（Spawn）
+- **互動主控角色（Ryu MMD）**：一鍵於鏡頭前生成或移除主控角色。
+- **角色生成與時裝綁定**：
+  1. 點選「更新角色清單（記憶體＋磁碟）」掃描全部可用角色與時裝。
+  2. 左側下拉選擇「角色（母模型）」，右側下拉選擇「時裝」即自動綁定該時裝。
+  3. 點選「生成角色（鏡頭前）」即可直接從磁碟載入並生成於鏡頭正前方，亦可隨時點「移到鏡頭正前方」或「移除生成角色」。
+- **可替換部件（即時切換）**：
+  - 當生成的角色屬於模組化可換裝時裝（例如萊雅 `LevaSSR0102`、洛蕾萊 `LoreleySSR0101`、春田 `SpringfieldSSR0103`、可露凱 `ClukaySSR0102/0103/0105` 等），此區塊會自動出現在「角色生成」正下方。
+  - 自動從磁碟載入該時裝所有 `_P1_`／`_P2_`／`_P3_` 部件網格，載入完成後項目旁會顯示 **`✓`**。
+  - 支援逐部位下拉選擇 `P1`／`P2`／`P3`／`隱藏`、右側一鍵「切換下一個」、快速「全部套用 P1／P2／P3」以及「重載部件網格」。
+- **角色白名單**：可勾選常駐顯示的母模型並儲存設定。
+
+### 6. 自由相機（Freecam）
+- 開關自由相機、調整移動速度、滑鼠靈敏度、視角（FOV）、自訂開關熱鍵，以及勾選「隱藏面板」方便截圖與錄影。
+
+---
+
+## 常見問題與疑難排解
+
+- **連接時顯示「存取被拒」**
+  - 請關閉啟動器，於 `GFL2.Launcher.exe` 右鍵選擇「以系統管理員身分執行」。
+- **3DMigoto 外型 Mod 沒有生效**
+  1. 確認 Mod 資料夾放在與 `GFL2.Launcher.exe` 同層的 `Mods\` 內，且沒有缺少共用 `Texture.ini`。
+  2. 確認目前生成的**時裝編號**與 Mod 製作目標一致（例如部分 Mod 僅對應特定可換裝時裝而非預設外觀）。
+  3. 在遊戲內按 `F10` 重新載入設定，並檢查同目錄的 `d3d11_log.txt` 是否有錯誤訊息。
+- **遊戲大版本更新後無法連接**
+  - 遊戲更新可能變更 IL2CPP 匯出符號或客戶端版本，請檢視 `launcher.log` 與 `runtime.log` 並等待新版適配。
+
+### 診斷日誌檔案
+
+| 檔案 | 說明 |
+| --- | --- |
+| `launcher.log` | 啟動器行程權限、`gpuSkinning` 檢查、3DMigoto 啟動與 DLL 載入紀錄 |
+| `runtime.log` | 遊戲內 IL2CPP 初始化、角色生成、Addressables 網格串流與面板狀態紀錄 |
+| `d3d11_log.txt` | 3DMigoto 載入 `Mods\` 與 `.ini` 解析結果 |
+| `native-fault.txt` / `.dmp` | 發生原生例外時的錯誤位址與除錯傾印檔 |
+
+---
+
+## 自行建置（開發者）
+
+建置環境需求：**Windows x64**、**Visual Studio 2022（含 C++ x64 桌面開發工具集）**，不需安裝 .NET SDK。
+
+```powershell
+# 本機建置並執行全部自動化測試
+.\build.ps1 -Test
+
+# CI 打包模式（輸出至 dist\）
+.\build.ps1 -Test -CI -OutputDirectory dist
+```
+
+---
+
+## 第三方開源授權
+
+本專案使用以下開源元件，發行目錄內附完整授權文件：
+
+- **MinHook**（BSD-2-Clause）：`LICENSE.MinHook.txt`
+- **nlohmann/json**（MIT）：`LICENSE.nlohmann.txt`
+- **ufbx**（MIT / Public Domain）：`LICENSE.ufbx.txt`
+- **3DMigoto / DollMI**（GPLv3）：`LICENSE.GPL.txt`
