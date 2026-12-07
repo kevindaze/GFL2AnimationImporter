@@ -10,6 +10,7 @@
 #include "../native/character_roster.h"
 #include "../native/pmx_loader.h"
 #include "../native/il2cpp_exports.h"
+#include "../native/user_paths.h"
 
 int main() {
     // 1. GFL2 bone grouping & 9-DOF settings
@@ -175,6 +176,58 @@ int main() {
         assert(GetProcAddress(mod, byIdx[GflIl2CppExports::Idx_runtime_invoke]) != nullptr);
         assert(GetProcAddress(mod, byIdx[GflIl2CppExports::Idx_class_from_type]) != nullptr);
         FreeLibrary(mod);
+    }
+
+    // 8. %LOCALAPPDATA%\AnimationImporter\GFL2 user data paths & legacy migration
+    {
+        fs::path tmpApp = fs::temp_directory_path() / L"gfl2_app_home_test";
+        fs::path tmpLocalApp = fs::temp_directory_path() / L"gfl2_local_appdata_test";
+        fs::remove_all(tmpApp);
+        fs::remove_all(tmpLocalApp);
+        fs::create_directories(tmpApp / L"data" / L"clips");
+        fs::create_directories(tmpApp / L"data" / L"backups");
+        { std::ofstream f(tmpApp / L"launcher_path.txt"); f << "D:\\GF2\\GF2_Exilium.exe"; }
+        { std::ofstream f(tmpApp / L"data" / L"presets.json"); f << "{}"; }
+        { std::ofstream f(tmpApp / L"data" / L"whitelist.json"); f << "{}"; }
+        { std::ofstream f(tmpApp / L"data" / L"clips" / L"clip_1.json"); f << "{}"; }
+        { std::ofstream f(tmpApp / L"data" / L"backups" / L"globalgamemanagers.orig"); f << "bak"; }
+
+        wchar_t prevLocalApp[32768]{};
+        DWORD prevLen = GetEnvironmentVariableW(L"LOCALAPPDATA", prevLocalApp, 32768);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", tmpLocalApp.c_str());
+
+        fs::path expected = tmpLocalApp / L"AnimationImporter" / L"GFL2";
+        assert(GflUserPaths::UserDataDir(tmpApp) == expected);
+        assert(GflUserPaths::ClipsDir(tmpApp) == expected / L"clips");
+        assert(GflUserPaths::PresetsFile(tmpApp) == expected / L"presets.json");
+        assert(GflUserPaths::WhitelistFile(tmpApp) == expected / L"whitelist.json");
+        assert(GflUserPaths::LauncherPathFile(tmpApp) == expected / L"launcher_path.txt");
+        assert(GflUserPaths::BackupsDir(tmpApp) == expected / L"backups");
+
+        auto found = GflUserPaths::FindLegacyUserData(tmpApp);
+        assert(found.size() == 5);
+        auto mres = GflUserPaths::MoveLegacyUserData(tmpApp);
+        assert(mres.moved == 5 && mres.failed == 0);
+        assert(fs::is_regular_file(expected / L"launcher_path.txt"));
+        assert(fs::is_regular_file(expected / L"presets.json"));
+        assert(fs::is_regular_file(expected / L"whitelist.json"));
+        assert(fs::is_regular_file(expected / L"clips" / L"clip_1.json"));
+        assert(fs::is_regular_file(expected / L"backups" / L"globalgamemanagers.orig"));
+        // Verify source files were moved out and empty legacy dirs cleaned up
+        assert(!fs::exists(tmpApp / L"launcher_path.txt"));
+        assert(!fs::exists(tmpApp / L"data"));
+        assert(GflUserPaths::FindLegacyUserData(tmpApp).empty());
+
+        // Verify persistent UI language (0=zh, 1=en, 2=ja)
+        assert(GflUserPaths::LoadUiLang(tmpApp) == 0);
+        GflUserPaths::SaveUiLang(tmpApp, 2);
+        assert(GflUserPaths::LoadUiLang(tmpApp) == 2);
+        GflUserPaths::SaveUiLang(tmpApp, 1);
+        assert(GflUserPaths::LoadUiLang(tmpApp) == 1);
+
+        SetEnvironmentVariableW(L"LOCALAPPDATA", prevLen > 0 ? prevLocalApp : nullptr);
+        fs::remove_all(tmpApp);
+        fs::remove_all(tmpLocalApp);
     }
 
     std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist, external models)\n";

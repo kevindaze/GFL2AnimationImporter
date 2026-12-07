@@ -69,6 +69,7 @@ Copy-Item -Force -LiteralPath native\third_party\nlohmann\LICENSE.MIT -Destinati
 Copy-Item -Force -LiteralPath native\third_party\ufbx\LICENSE -Destination (Join-Path $OutputDirectory 'LICENSE.ufbx.txt')
 Copy-Item -Force -LiteralPath version.txt -Destination (Join-Path $OutputDirectory 'version.txt')
 Copy-Item -Force -LiteralPath README.md -Destination (Join-Path $OutputDirectory 'README.md')
+Copy-Item -Force -LiteralPath README.ja.md -Destination (Join-Path $OutputDirectory 'README.ja.md')
 
 # 5. Bundle DollMI 3DMigoto host runtime directly alongside GFL2.Launcher.exe and Mods\
 # (3DMigoto/XXMI rejects parent traversal like ..\..\Mods, so d3d11.dll & d3dx.ini MUST sit beside Mods\)

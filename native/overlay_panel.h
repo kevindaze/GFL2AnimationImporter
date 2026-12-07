@@ -88,6 +88,7 @@ enum class Action {
     ModularReloadMeshes,
     WhitelistToggle,
     WhitelistSave,
+    UiLangSet,
     UiMode
 };
 
@@ -169,6 +170,7 @@ struct ModularPartSlotInfo {
 struct Snapshot {
     bool ready = false;
     bool hasConnected = false;
+    int uiLang = 0; // 0=zh-TW, 1=English, 2=Japanese
     std::string status = "等待初始化…";
 
     // Actors

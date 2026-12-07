@@ -22,6 +22,7 @@
 #include "third_party/minhook/include/MinHook.h"
 #include "generated/exports.h"
 #include "il2cpp_exports.h"
+#include "user_paths.h"
 #include "pose_math.h"
 #include "bone_settings.h"
 #include "animation_clip.h"
@@ -691,15 +692,16 @@ std::string statusMessage = "就緒：請按 Num0 開啟面板並掃描角色";
 int lastFrame = -1;
 ULONGLONG lastStatusWrite = 0;
 bool faulted = false;
+int uiLang = 0; // 0=zh-TW, 1=English, 2=Japanese
 
 // UI bridge state
 GflPanel::Snapshot uiSnapshot;
 std::deque<GflPanel::Command> pendingCommands;
 
-fs::path DataDir() { return home / L"data"; }
-fs::path ClipsDir() { return DataDir() / L"clips"; }
-fs::path PresetsFile() { return DataDir() / L"presets.json"; }
-fs::path WhitelistFile() { return DataDir() / L"whitelist.json"; }
+fs::path DataDir() { return GflUserPaths::UserDataDir(home); }
+fs::path ClipsDir() { return GflUserPaths::ClipsDir(home); }
+fs::path PresetsFile() { return GflUserPaths::PresetsFile(home); }
+fs::path WhitelistFile() { return GflUserPaths::WhitelistFile(home); }
 fs::path ModsDir() { return home / L"Mods"; }
 
 std::string PathOf(Obj t) {
@@ -763,6 +765,7 @@ void LoadClipsAndPresets() {
         }
         extScan = GflExternalModels::ScanModsFolder(ModsDir());
         extStatus = "已掃描 " + std::to_string(extScan.mods.size()) + " 個外部模型";
+        uiLang = GflUserPaths::LoadUiLang(home);
         Log("Loaded " + std::to_string(clips.size()) + " clips, " + std::to_string(presetLib.pairs.size()) +
             " pairs, " + std::to_string(extScan.mods.size()) + " external mods");
     } catch (const std::exception& ex) {
@@ -2849,6 +2852,7 @@ void RemoveRyuMaster() {
 
 fs::path FindRyuPmxPath() {
     const std::vector<fs::path> dirs{
+        DataDir() / L"models" / L"ryu",
         home / L"models" / L"ryu",
         fs::path(L"G:\\Project\\GFL2-mod\\gfl2-resource\\model\\[MOD] man Ryu ~ to ~ (naked)")
     };
@@ -5302,6 +5306,10 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         SaveWhitelistToDisk();
         spawnStatus = "已儲存角色白名單設定";
         break;
+    case A::UiLangSet:
+        uiLang = (cmd.index >= 0 && cmd.index <= 2) ? cmd.index : 0;
+        GflUserPaths::SaveUiLang(home, uiLang);
+        break;
     case A::UiMode: break;
     }
 }
@@ -5310,6 +5318,7 @@ void PublishSnapshot() {
     GflPanel::Snapshot s;
     s.ready = true;
     s.hasConnected = hasConnected;
+    s.uiLang = uiLang;
     s.status = statusMessage;
     s.selectedActorId = selectedActorId;
     s.selectedActorName = selectedActorName;

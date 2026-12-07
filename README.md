@@ -1,8 +1,9 @@
 # GFL2 Animation Importer（少女前線 2 動畫匯入與角色互動工具）
 
-> 版本：**v1.0.2** ｜ 平台：**Windows x64**（純原生 C++20 獨立執行檔，無需安裝 .NET）
+> **語言 / 言語**：[繁體中文](README.md) ｜ [日本語](README.ja.md)
+> 版本：**v1.1.0** ｜ 平台：**Windows x64**（純原生 C++20 獨立執行檔，無需安裝 .NET）
 
-本工具為《少女前線 2：追放》（`GF2_Exilium.exe`）專用的原生動畫匯入與角色展示輔助模組，支援**散爆國際服（Darkwinter / Sunborn）**與 **Haoplay（台港澳／日韓／Steam 代理版）** 並自動動態解析 IL2CPP 匯出表；提供遊戲內匯入 `.vmd`／`.fbx` 動作、雙人互動配對、直接從遊戲磁碟生成全角色與時裝、即時切換可替換部件、搭配 3DMigoto／DollMI 外型 Mod，以及內建自由相機與骨架物理晃動。
+本工具為《少女前線 2：追放》（`GF2_Exilium.exe`）專用的原生動畫匯入與角色展示輔助模組，支援**散爆國際服（Darkwinter / Sunborn）**與 **Haoplay（台港澳／日韓／Steam 代理版）** 並自動動態解析 IL2CPP 匯出表；提供**繁體中文／English／日本語**三語介面切換、遊戲內匯入 `.vmd`／`.fbx` 動作、雙人互動配對、直接從遊戲磁碟生成全角色與時裝、即時切換可替換部件、搭配 3DMigoto／DollMI 外型 Mod，以及內建自由相機與骨架物理晃動。
 
 ---
 
@@ -45,11 +46,12 @@ gfl2-animation-importer/
 1. **準備外型 Mod（選用）**：將下載的 3DMigoto／DollMI 角色 Mod 資料夾放入 `Mods\`（若 Mod 有共用貼圖設定如 `Texture.ini`，請一併放入 `Mods\`）。
 2. **以系統管理員身分執行** `GFL2.Launcher.exe`（主控模型 `models\ryu\` 已內建，開箱即可直接生成）。
 3. 依啟動器介面步驟操作：
-   - **步驟 1**：選擇遊戲路徑並啟動遊戲（若 `Mods\` 內有 Mod，啟動器會自動檢查並啟用 `globalgamemanagers` 的 `gpuSkinning`，原始檔自動備份至 `data\backups\globalgamemanagers.orig`）。
+   - **步驟 1**：選擇遊戲路徑並啟動遊戲（若 `Mods\` 內有 Mod，啟動器會自動檢查並啟用 `globalgamemanagers` 的 `gpuSkinning`，原始檔自動備份至 `%LOCALAPPDATA%\AnimationImporter\GFL2\backups\globalgamemanagers.orig`）。
    - **步驟 2**：登入遊戲並進入主畫面、整備室或休息室後，點選「連接遊戲」。
-4. 連接成功後，在遊戲內按 **`Num0`** 即可開啟或隱藏懸浮控制面板（右上角可切換繁體中文／English）。
+4. 連接成功後，在遊戲內按 **`Num0`** 即可開啟或隱藏懸浮控制面板（左上角與啟動器側邊欄皆可切換 **繁體中文／English／日本語**）。
 
-> 模組 DLL 不支援行程內熱替換；每次更新版本請先完整關閉遊戲與舊啟動器，再開啟新版本。
+> - 個人配對動畫預設（`presets.json`）、匯入動作檔（`clips\`）、角色白名單／時裝綁定（`whitelist.json`）、啟動器遊戲路徑設定（`launcher_path.txt`）與備份皆儲存於 **`%LOCALAPPDATA%\AnimationImporter\GFL2`**，更新版本覆蓋程式目錄不會遺失個人設定（若偵測到根目錄有舊版資料，開啟啟動器時會詢問是否遷移）。
+> - 模組 DLL 不支援行程內熱替換；每次更新版本請先完整關閉遊戲與舊啟動器，再開啟新版本。
 
 ---
 

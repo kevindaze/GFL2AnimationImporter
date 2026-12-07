@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "il2cpp_exports.h"
+#include "user_paths.h"
 
 #ifndef GFL2_VERSION_W
 #define GFL2_VERSION_W L"0.0.3"
@@ -310,7 +311,7 @@ void EnsureGpuSkinningEnabled(const fs::path& exePath) {
         }
 
         // Back up original file once before modifying
-        fs::path backupDir = HomeDir() / L"data" / L"backups";
+        fs::path backupDir = GflUserPaths::BackupsDir(HomeDir());
         fs::create_directories(backupDir);
         fs::path backupPath = backupDir / L"globalgamemanagers.orig";
         if (!fs::exists(backupPath)) {
@@ -333,7 +334,7 @@ void EnsureGpuSkinningEnabled(const fs::path& exePath) {
             AppendLog("GPU Skinning: MoveFileExW failed err=" + std::to_string(GetLastError()));
             return;
         }
-        AppendLog("GPU Skinning: enabled (0 -> 1) in globalgamemanagers (backup saved to data\\backups\\globalgamemanagers.orig)");
+        AppendLog("GPU Skinning: enabled (0 -> 1) in globalgamemanagers (backup saved to " + Utf8(backupPath.wstring()) + ")");
     } catch (const std::exception& ex) {
         AppendLog(std::string("GPU Skinning check error: ") + ex.what());
     }
@@ -501,7 +502,7 @@ bool ToggleGpuSkinning(const fs::path& exePath, std::string& msgOut) {
     size_t off = end + ((4 - (end % 4)) % 4);
     if (pos < 4 || off >= data.size() || data[off] > 1) { msgOut = "GPU Skinning 格式不相符，未修改。"; return false; }
 
-    auto backupDir = HomeDir() / L"backups";
+    auto backupDir = GflUserPaths::BackupsDir(HomeDir());
     fs::create_directories(backupDir);
     auto backupFile = backupDir / (L"globalgamemanagers_" + std::to_wstring(GetTickCount64()) + L".bak");
     fs::copy_file(ggm, backupFile, fs::copy_options::overwrite_existing);
@@ -519,7 +520,7 @@ bool ToggleGpuSkinning(const fs::path& exePath, std::string& msgOut) {
         msgOut = "替換 globalgamemanagers 失敗。";
         return false;
     }
-    msgOut = nextVal ? "GPU Skinning 已開啟（已備份至 backups/）" : "GPU Skinning 已關閉（已備份至 backups/）";
+    msgOut = nextVal ? "GPU Skinning 已開啟（已備份至 AppData\\backups/）" : "GPU Skinning 已關閉（已備份至 AppData\\backups/）";
     AppendLog(msgOut);
     return true;
 }
@@ -534,7 +535,7 @@ struct App {
     HBRUSH panelBrush = CreateSolidBrush(kPanelColor);
     HFONT fontRegular = nullptr, fontBold = nullptr, fontHeading = nullptr, fontBrand = nullptr, fontMono = nullptr;
     int dpi = 96;
-    bool english = false;
+    int uiLang = 0; // 0=zh-TW, 1=English, 2=Japanese
     bool isAdmin = false;
     std::atomic_bool busy{false};
     std::atomic<DWORD> gamePid{0};
@@ -546,11 +547,15 @@ struct App {
     std::wstring lastLog;
 
     int S(int v) const { return MulDiv(v, dpi, 96); }
-    const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) const { return english ? en : zh; }
+    const wchar_t* Tr(const wchar_t* zh, const wchar_t* en, const wchar_t* ja = nullptr) const {
+        if (uiLang == 1) return en;
+        if (uiLang == 2) return ja ? ja : en;
+        return zh;
+    }
 
     void LoadSavedPath() {
         std::wstring saved = L"G:\\GF2Exilium\\GF2 Game\\GF2_Exilium.exe";
-        std::ifstream in(HomeDir() / L"launcher_path.txt", std::ios::binary);
+        std::ifstream in(GflUserPaths::LauncherPathFile(HomeDir()), std::ios::binary);
         if (in) {
             std::string line;
             if (std::getline(in, line) && !line.empty()) saved = Wide(line);
@@ -558,8 +563,101 @@ struct App {
         SetWindowTextW(pathEdit, saved.c_str());
     }
 
+    void PromptLegacyMigrationIfNeeded(HWND w) {
+        auto items = GflUserPaths::FindLegacyUserData(HomeDir());
+        if (items.empty()) return;
+
+        std::wstring targetDir = GflUserPaths::UserDataDir(HomeDir()).wstring();
+        std::wstring prompt = (uiLang == 1)
+            ? (L"Detected " + std::to_wstring(items.size()) +
+               L" legacy personal data/setting file(s) in the application root folder:\n"
+               L"  - Paired presets (presets.json), imported clips (clips\\)\n"
+               L"  - Whitelist / skin bindings (whitelist.json), launcher path, backups\n\n"
+               L"Personal data is now stored in:\n" + targetDir +
+               L"\n\nMove these files to the new folder now?")
+            : (uiLang == 2)
+            ? (L"アプリケーションのルートフォルダ内に " + std::to_wstring(items.size()) +
+               L" 件の旧形式データ／設定が見つかりました：\n"
+               L"  ・ペアアニメとスロット設定（presets.json）\n"
+               L"  ・読み込み済みアニメ（data\\clips\\*.json）\n"
+               L"  ・ホワイトリスト／衣装紐付け（whitelist.json）\n"
+               L"  ・ゲームパス設定とバックアップ（launcher_path.txt / backups）\n\n"
+               L"新バージョンでは以下のフォルダに個人データを保存します：\n" + targetDir +
+               L"\n\n今すぐ新しいフォルダへ移動しますか？")
+            : (L"偵測到程式根目錄內有 " + std::to_wstring(items.size()) +
+               L" 筆舊版個人設定／動畫資料：\n"
+               L"  · 配對動畫與槽位預設（presets.json）\n"
+               L"  · 已匯入的動作檔（data\\clips\\*.json）\n"
+               L"  · 角色白名單與時裝綁定（whitelist.json）\n"
+               L"  · 啟動器遊戲路徑設定與原始備份（launcher_path.txt / backups）\n\n"
+               L"新版統一將個人資料與設定儲存於：\n" + targetDir +
+               L"\n\n是否立即將這些檔案遷移至上述路徑？");
+
+        int choice = MessageBoxW(w, prompt.c_str(), L"GFL2 Animation Importer",
+                                 MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+        if (choice == IDYES) {
+            auto res = GflUserPaths::MoveLegacyUserData(HomeDir());
+            LoadSavedPath();
+            UpdateGpuButtonText();
+            AppendLog("Migrated legacy user data to " + Utf8(targetDir) +
+                      " (moved=" + std::to_string(res.moved) +
+                      " archived=" + std::to_string(res.replacedWithBackup) +
+                      " failed=" + std::to_string(res.failed) + ")");
+            SetStatus(Tr(L"已完成個人資料遷移", L"Migration Complete", L"データ移行完了"),
+                      Wide(Utf8(targetDir)), res.failed == 0, res.failed > 0);
+            RefreshLogs();
+
+            std::wstring doneMsg = (uiLang == 1)
+                ? (L"Migrated " + std::to_wstring(res.moved + res.replacedWithBackup) +
+                   L" file(s) to:\n" + targetDir +
+                   (res.failed > 0 ? (L"\n\nFailed: " + std::to_wstring(res.failed)) : L""))
+                : (uiLang == 2)
+                ? (std::to_wstring(res.moved + res.replacedWithBackup) +
+                   L" 件のファイル移行が完了しました：\n" + targetDir +
+                   (res.failed > 0 ? (L"\n\n失敗件数：" + std::to_wstring(res.failed)) : L""))
+                : (L"已將 " + std::to_wstring(res.moved + res.replacedWithBackup) +
+                   L" 筆個人設定與動畫資料遷移至：\n" + targetDir +
+                   (res.failed > 0 ? (L"\n\n遷移失敗筆數：" + std::to_wstring(res.failed)) : L""));
+            MessageBoxW(w, doneMsg.c_str(), L"GFL2 Animation Importer",
+                        MB_OK | (res.failed > 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+        } else {
+            AppendLog("User declined legacy data migration; legacy files remain in application root.");
+            SetStatus(Tr(L"未遷移舊資料（將讀取空白設定）", L"Legacy Data Not Migrated", L"旧データ未移行（初期設定を使用）"),
+                      Wide(Utf8(targetDir)), false, true);
+            RefreshLogs();
+
+            std::wstring warnMsg = (uiLang == 1)
+                ? (L"You chose NOT to migrate the legacy files. Because the new version only reads:\n" +
+                   targetDir +
+                   L"\n\nKeeping files in the root folder will cause:\n"
+                   L"1. Your previously imported animations, paired presets, slots (Num1-9), and whitelist/skin bindings will NOT appear in-game.\n"
+                   L"2. The launcher will NOT read your saved game path or previous globalgamemanagers backup.\n"
+                   L"3. Updating or overwriting the program folder later may overwrite or lose your old data.\n\n"
+                   L"Reopen the launcher anytime and choose Yes to migrate them safely.")
+                : (uiLang == 2)
+                ? (L"旧データの移行を行わない設定が選択されました。\n"
+                   L"新バージョンでは次のフォルダのみを参照します：\n" + targetDir +
+                   L"\n\nこのまま起動すると以下の問題が発生します：\n"
+                   L"1. 以前読み込んだアニメ（clips）、ペア設定やショートカットスロット（presets.json）、キャラ設定（whitelist.json）などがゲーム内で表示されません。\n"
+                   L"2. 保存済みのゲームパスや以前の globalgamemanagers バックアップが読み込まれません。\n"
+                   L"3. 今後のアップデートで本体フォルダを上書きすると、旧設定が失われる恐れがあります。\n\n"
+                   L"元の設定を使う場合は、再度ランチャーを起動して「はい」を選択してください。")
+                : (L"您選擇不遷移舊資料。\n"
+                   L"新版主程式與遊戲內面板僅會讀寫：\n" + targetDir +
+                   L"\n\n這將會導致以下問題：\n"
+                   L"1. 先前匯入的動畫（clips）、配對預設與快捷槽位（presets.json）、角色白名單／時裝綁定（whitelist.json）與骨架調整在遊戲內將「全部不會顯示」。\n"
+                   L"2. 啟動器無法讀取先前記住的遊戲路徑與 globalgamemanagers 原始備份。\n"
+                   L"3. 日後更新覆蓋程式主目錄時，留在根目錄的個人資料仍有遺失風險。\n\n"
+                   L"若想恢復原本設定，下次開啟啟動器時選擇「是」即可安全遷移。");
+            MessageBoxW(w, warnMsg.c_str(), L"GFL2 Animation Importer", MB_OK | MB_ICONWARNING);
+        }
+    }
+
     void SavePath(const std::wstring& p) {
-        std::ofstream out(HomeDir() / L"launcher_path.txt", std::ios::binary);
+        auto pf = GflUserPaths::LauncherPathFile(HomeDir());
+        std::error_code ec;
+        fs::create_directories(pf.parent_path(), ec);
+        std::ofstream out(pf, std::ios::binary);
         out << Utf8(p);
     }
 
@@ -605,20 +703,20 @@ struct App {
         wchar_t buf[32768]{};
         GetWindowTextW(pathEdit, buf, 32768);
         int st = ReadGpuSkinning(fs::path(buf));
-        std::wstring label = (st == 1) ? Tr(L"GPU Skinning：開", L"GPU Skinning: ON")
-                           : (st == 0) ? Tr(L"GPU Skinning：關", L"GPU Skinning: OFF")
-                                       : Tr(L"GPU Skinning：未知", L"GPU Skinning: ?");
+        std::wstring label = (st == 1) ? Tr(L"GPU Skinning：開", L"GPU Skinning: ON", L"GPU Skinning：オン")
+                           : (st == 0) ? Tr(L"GPU Skinning：關", L"GPU Skinning: OFF", L"GPU Skinning：オフ")
+                                       : Tr(L"GPU Skinning：未知", L"GPU Skinning: ?", L"GPU Skinning：不明");
         SetWindowTextW(gpuBtn, label.c_str());
     }
 
     void Localize(HWND w) {
-        SetWindowTextW(browseBtn, Tr(L"選擇遊戲…", L"Browse…"));
-        SetWindowTextW(launchBtn, Tr(L"▶ 啟動遊戲並載入模組", L"▶ Launch Game"));
-        SetWindowTextW(attachBtn, Tr(L"連接執行中的遊戲", L"Attach Running"));
-        SetWindowTextW(openDataBtn, Tr(L"開啟資料目錄", L"Open Data Folder"));
-        SetWindowTextW(openLogBtn, Tr(L"開啟日誌目錄", L"Open Logs"));
-        SetWindowTextW(openClipsBtn, Tr(L"開啟動畫目錄", L"Open Clips Folder"));
-        SetWindowTextW(openModsBtn, Tr(L"開啟 Mods 資料夾", L"Open Mods Folder"));
+        SetWindowTextW(browseBtn, Tr(L"選擇遊戲…", L"Browse…", L"参照…"));
+        SetWindowTextW(launchBtn, Tr(L"▶ 啟動遊戲並載入模組", L"▶ Launch Game", L"▶ ゲーム起動＆読込"));
+        SetWindowTextW(attachBtn, Tr(L"連接執行中的遊戲", L"Attach Running", L"起動中のゲームに接続"));
+        SetWindowTextW(openDataBtn, Tr(L"開啟資料目錄", L"Open Data Folder", L"データフォルダを開く"));
+        SetWindowTextW(openLogBtn, Tr(L"開啟日誌目錄", L"Open Logs", L"ログフォルダを開く"));
+        SetWindowTextW(openClipsBtn, Tr(L"開啟動畫目錄", L"Open Clips Folder", L"アニメフォルダを開く"));
+        SetWindowTextW(openModsBtn, Tr(L"開啟 Mods 資料夾", L"Open Mods Folder", L"Mods フォルダを開く"));
         UpdateGpuButtonText();
         RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
@@ -666,7 +764,8 @@ struct App {
         }
         if (combined.empty()) {
             combined = Tr(L"選擇遊戲路徑後，按「▶ 啟動遊戲並載入模組」即可直接啟動並自動掛載。",
-                          L"Select GF2_Exilium.exe and click Launch Game to start and auto-attach.");
+                          L"Select GF2_Exilium.exe and click Launch Game to start and auto-attach.",
+                          L"GF2_Exilium.exe を選択後、「▶ ゲーム起動＆読込」をクリックしてください。");
         }
         if (combined != lastLog) {
             lastLog = combined;
@@ -685,7 +784,7 @@ struct App {
             if (h) CloseHandle(h);
             if (!alive) {
                 gamePid = 0;
-                SetStatus(Tr(L"遊戲已結束", L"Game Exited"), L"", false, false);
+                SetStatus(Tr(L"遊戲已結束", L"Game Exited", L"ゲーム終了"), L"", false, false);
             } else {
                 std::ifstream in(HomeDir() / L"status.ini");
                 if (in) {
@@ -700,10 +799,10 @@ struct App {
                         else if (k == "pid") spid = v;
                     }
                     if (spid == std::to_string(pid)) {
-                        if (st == "ready") SetStatus(Tr(L"宿主已載入", L"Host Loaded"), Wide(msg), true, false);
-                        else if (st == "error") SetStatus(Tr(L"模組錯誤", L"Runtime Error"), Wide(msg), false, true);
-                        else if (st == "initializing") SetStatus(Tr(L"初始化中…", L"Initializing…"), Wide(msg), true, false);
-                        else SetStatus(Tr(L"等待遊戲渲染", L"Waiting…"), Wide(msg), true, false);
+                        if (st == "ready") SetStatus(Tr(L"宿主已載入", L"Host Loaded", L"ロード完了"), Wide(msg), true, false);
+                        else if (st == "error") SetStatus(Tr(L"模組錯誤", L"Runtime Error", L"実行時エラー"), Wide(msg), false, true);
+                        else if (st == "initializing") SetStatus(Tr(L"初始化中…", L"Initializing…", L"初期化中…"), Wide(msg), true, false);
+                        else SetStatus(Tr(L"等待遊戲渲染", L"Waiting…", L"待機中…"), Wide(msg), true, false);
                     }
                 }
             }
@@ -723,7 +822,7 @@ struct App {
 
         std::thread([this, exePath, launchIfNotRunning]() {
             try {
-                SetStatus(Tr(L"檢查遊戲檔案…", L"Checking…"), L"", true, false);
+                SetStatus(Tr(L"檢查遊戲檔案…", L"Checking…", L"ファイル確認中…"), L"", true, false);
                 AppendLog(std::string("Launcher administrator=") + (isAdmin ? "true" : "false"));
                 CheckGameFiles(exePath, false);
 
@@ -737,9 +836,10 @@ struct App {
                     if (!launchIfNotRunning)
                         throw std::runtime_error("遊戲尚未執行，請改按「▶ 啟動遊戲並載入模組」。");
 
-                    SetStatus(Tr(L"啟動遊戲中…", L"Launching…"),
+                    SetStatus(Tr(L"啟動遊戲中…", L"Launching…", L"起動中…"),
                               Tr(L"正在直接啟動 GF2_Exilium.exe，等待視窗與 GameAssembly 就緒後自動載入模組…",
-                                 L"Launching GF2_Exilium.exe and waiting for initialization…"), true, false);
+                                 L"Launching GF2_Exilium.exe and waiting for initialization…",
+                                 L"GF2_Exilium.exe を起動し、GameAssembly の準備完了を待っています…"), true, false);
                     AppendLog("Direct-launching " + Utf8(exePath.wstring()));
 
                     // 1. Enable Unity GPU Skinning (DollMI) so 3DMigoto VB0/ComputeShader character mods work!
@@ -803,21 +903,23 @@ struct App {
                     if (!targetPid)
                         throw std::runtime_error("等待遊戲啟動逾時（90 秒），請待遊戲畫面出現後按「連接執行中的遊戲」。");
 
-                    SetStatus(Tr(L"等待 Unity 就緒…", L"Waiting for Unity…"),
+                    SetStatus(Tr(L"等待 Unity 就緒…", L"Waiting for Unity…", L"Unity 待機中…"),
                               Tr(L"已偵測到遊戲視窗，等待 IL2CPP 引擎完成初始化（約 8 秒）…",
-                                 L"Game window detected; waiting 8s for IL2CPP…"), true, false);
+                                 L"Game window detected; waiting 8s for IL2CPP…",
+                                 L"ゲームウィンドウを検出しました。IL2CPP 初期化のため約8秒待機しています…"), true, false);
                     Sleep(8000);
                 }
 
-                SetStatus(Tr(L"載入模組中…", L"Injecting…"), L"", true, false);
+                SetStatus(Tr(L"載入模組中…", L"Injecting…", L"読込中…"), L"", true, false);
                 InjectAndStart(targetPid, exePath);
                 gamePid = targetPid;
-                SetStatus(Tr(L"宿主已載入", L"Host Loaded"),
+                SetStatus(Tr(L"宿主已載入", L"Host Loaded", L"接続完了"),
                           Tr(L"模組已自動載入！進入整備室／休息室後按 Num0 開啟 GAI 面板。",
-                             L"Host loaded! Press Num0 in-game to open the GAI panel."), true, false);
+                             L"Host loaded! Press Num0 in-game to open the GAI panel.",
+                             L"ロード完了！整備室・休憩室で Num0 を押すと GAI パネルが開きます。"), true, false);
             } catch (const std::exception& ex) {
                 AppendLog(std::string("Launch/Attach failed: ") + ex.what());
-                SetStatus(Tr(L"啟動／連接失敗", L"Failed"), Wide(ex.what()), false, true);
+                SetStatus(Tr(L"啟動／連接失敗", L"Failed", L"起動／接続失敗"), Wide(ex.what()), false, true);
             }
             busy = false;
             if (hwnd) PostMessageW(hwnd, WM_APP + 2, 0, 0);
@@ -852,16 +954,17 @@ struct App {
         RECT navRect{S(20), S(156), S(200), S(194)};
         FillRect(dc, &navRect, navBrush);
         DeleteObject(navBrush);
-        drawTxt(Tr(L"遊戲啟動", L"Game Launcher"), 34, 166, 155, 24, fontRegular, kAccentColor);
+        drawTxt(Tr(L"遊戲啟動", L"Game Launcher", L"ゲーム起動"), 34, 166, 155, 24, fontRegular, kAccentColor);
 
-        drawTxt(Tr(L"語言", L"Language"), 20, 394, 180, 24, fontRegular, kMutedColor);
-        drawTxt(std::wstring(Tr(L"版本 v", L"Version v")) + GFL2_VERSION_W, 20, height - 62, 180, 24, fontRegular, kMutedColor);
+        drawTxt(Tr(L"語言", L"Language", L"言語"), 20, 394, 180, 24, fontRegular, kMutedColor);
+        drawTxt(std::wstring(Tr(L"版本 v", L"Version v", L"バージョン v")) + GFL2_VERSION_W, 20, height - 62, 180, 24, fontRegular, kMutedColor);
         drawTxt(L"Windows x64", 20, height - 38, 180, 24, fontRegular, kMutedColor);
 
-        drawTxt(Tr(L"啟動遊戲", L"Launch Game"), 252, 24, width - 430, 42, fontHeading, kFgColor);
-        std::wstring sub = std::wstring(L"GFL2 Animation Importer  ·  v") + GFL2_VERSION_W + (isAdmin ? Tr(L"  ·  系統管理員", L"  ·  Administrator") : L"");
+        drawTxt(Tr(L"啟動遊戲", L"Launch Game", L"ゲーム起動"), 252, 24, width - 430, 42, fontHeading, kFgColor);
+        std::wstring sub = std::wstring(L"GFL2 Animation Importer  ·  v") + GFL2_VERSION_W +
+                           (isAdmin ? Tr(L"  ·  系統管理員", L"  ·  Administrator", L"  ·  管理者権限") : L"");
         drawTxt(sub, 252, 72, width - 300, 24, fontRegular, kMutedColor);
-        drawTxt(Tr(L"遊戲路徑", L"Game Path"), 252, 110, 300, 24, fontRegular, kFgColor);
+        drawTxt(Tr(L"遊戲路徑", L"Game Path", L"ゲームパス"), 252, 110, 300, 24, fontRegular, kFgColor);
 
         std::wstring st;
         bool stAccent = false, stErr = false;
@@ -872,16 +975,18 @@ struct App {
         drawTxt(st, width - 220, 34, 192, 36, fontBold, stErr ? kErrColor : stAccent ? kAccentColor : kMutedColor, DT_RIGHT | DT_SINGLELINE);
 
         drawTxt(Tr(L"按「▶ 啟動遊戲並載入模組」將直接開啟 GF2_Exilium.exe 並自動掛載，進入整備室／休息室後按 Num0 開啟 GAI 面板。",
-                   L"Click Launch Game to start GF2_Exilium.exe and auto-attach. Press Num0 in-game to open the GAI panel."),
+                   L"Click Launch Game to start GF2_Exilium.exe and auto-attach. Press Num0 in-game to open the GAI panel.",
+                   L"「▶ ゲーム起動＆読込」を押すと GF2_Exilium.exe を起動して自動接続します。ゲーム内で Num0 を押すとパネルが開きます。"),
                 252, 246, width - 286, 44, fontRegular, kMutedColor);
         drawTxt(Tr(L"功能：VMD / FBX 動畫匯入 · 全骨架掃描與 9 軸微調 · 外部模型 (DollMI) · 角色生成與白名單 · 自由相機 (X)",
-                   L"Features: VMD/FBX Import · Skeleton Editor · External Mods · Spawn & Whitelist · Freecam (X)"),
+                   L"Features: VMD/FBX Import · Skeleton Editor · External Mods · Spawn & Whitelist · Freecam (X)",
+                   L"機能：VMD / FBX 読込 · ボーン調整 · 外部モデル (DollMI) · キャラ生成＆換装パーツ · フリーカメラ (X)"),
                 252, 294, width - 286, 40, fontRegular, RGB(125, 148, 172));
 
         int logTop = std::max(342, height - 260);
         RECT logPanel{S(252), S(logTop), rect.right - S(28), rect.bottom - S(28)};
         FillRect(dc, &logPanel, panelBrush);
-        drawTxt(Tr(L"啟動與宿主日誌", L"Launch and Host Logs"), 266, logTop + 12, width - 310, 24, fontRegular, kMutedColor);
+        drawTxt(Tr(L"啟動與宿主日誌", L"Launch and Host Logs", L"起動＆ホストログ"), 266, logTop + 12, width - 310, 24, fontRegular, kMutedColor);
 
         EndPaint(w, &ps);
     }
@@ -931,7 +1036,10 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         app.langCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 0, 0, 0, 0, w, reinterpret_cast<HMENU>(ID_LANG), nullptr, nullptr);
         SendMessageW(app.langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"中文（繁體）"));
         SendMessageW(app.langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
-        SendMessageW(app.langCombo, CB_SETCURSEL, 0, 0);
+        SendMessageW(app.langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"日本語"));
+        app.uiLang = GflUserPaths::LoadUiLang(HomeDir());
+        SendMessageW(app.langCombo, CB_SETCURSEL, app.uiLang, 0);
+        if (app.uiLang != 0) app.statusText = app.Tr(L"準備就緒", L"Ready", L"準備完了");
         app.logEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL, 0, 0, 0, 0, w, reinterpret_cast<HMENU>(ID_LOG), nullptr, nullptr);
         app.CreateFonts(w);
         app.LoadSavedPath();
@@ -966,7 +1074,12 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == ID_LANG && HIWORD(wp) == CBN_SELCHANGE) {
-            app.english = (SendMessageW(app.langCombo, CB_GETCURSEL, 0, 0) == 1);
+            int sel = int(SendMessageW(app.langCombo, CB_GETCURSEL, 0, 0));
+            app.uiLang = (sel >= 0 && sel <= 2) ? sel : 0;
+            GflUserPaths::SaveUiLang(HomeDir(), app.uiLang);
+            if (!app.busy.load() && app.gamePid.load() == 0) {
+                app.SetStatus(app.Tr(L"準備就緒", L"Ready", L"準備完了"), L"", false, false);
+            }
             app.Localize(w);
         } else if (id == ID_BROWSE) {
             wchar_t file[32768]{};
@@ -983,8 +1096,8 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_ATTACH) {
             app.StartLaunchWorker(false);
         } else if (id == ID_OPEN_DATA || id == ID_OPEN_LOG || id == ID_OPEN_CLIPS || id == ID_OPEN_MODS) {
-            fs::path target = (id == ID_OPEN_DATA) ? (HomeDir() / L"data")
-                            : (id == ID_OPEN_CLIPS) ? (HomeDir() / L"data" / L"clips")
+            fs::path target = (id == ID_OPEN_DATA) ? GflUserPaths::UserDataDir(HomeDir())
+                            : (id == ID_OPEN_CLIPS) ? GflUserPaths::ClipsDir(HomeDir())
                             : (id == ID_OPEN_MODS) ? (HomeDir() / L"Mods")
                             : HomeDir();
             fs::create_directories(target);
@@ -992,12 +1105,12 @@ LRESULT CALLBACK WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == ID_GPU_SKIN) {
             wchar_t file[32768]{};
             GetWindowTextW(app.pathEdit, file, 32768);
-            std::string msg;
-            bool ok = ToggleGpuSkinning(fs::path(file), msg);
+            std::string gpuMsg;
+            bool ok = ToggleGpuSkinning(fs::path(file), gpuMsg);
             app.UpdateGpuButtonText();
-            app.SetStatus(ok ? app.Tr(L"GPU Skinning 已更新", L"GPU Skinning Updated")
-                             : app.Tr(L"無法變更 GPU Skinning", L"GPU Skinning Failed"),
-                          Wide(msg), ok, !ok);
+            app.SetStatus(ok ? app.Tr(L"GPU Skinning 已更新", L"GPU Skinning Updated", L"GPU Skinning 更新完了")
+                             : app.Tr(L"無法變更 GPU Skinning", L"GPU Skinning Failed", L"GPU Skinning 変更失敗"),
+                          Wide(gpuMsg), ok, !ok);
         }
         return 0;
     }
@@ -1055,6 +1168,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (!w) return 1;
     ShowWindow(w, show);
     UpdateWindow(w);
+    app.PromptLegacyMigrationIfNeeded(w);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
