@@ -25,8 +25,31 @@ std::string NormalizeBoneName(std::string_view raw) {
     return out;
 }
 
-// Maps GFL2 (Maya/Unity) and Bip001/Humanoid bone names to canonical semantic names used by VmdMotion/FbxMotion.
+// Maps GFL2 (Maya/Unity), MMD Japanese (PMX), and Bip001/Humanoid bone names to canonical semantic names.
 std::string ToSemanticBone(const std::string& rawName) {
+    // 1. Exact MMD Japanese bone names (for Ryu PMX / custom MMD master models!)
+    // IMPORTANT: Only センター maps to Bip001_Pelvis; never map child 下半身/腰 to Pelvis or pelvis translation stretches the torso!
+    static const std::unordered_map<std::string, std::string> jpTable{
+        {"センター", "Bip001_Pelvis"},
+        {"上半身", "Bip001_Spine"}, {"上半身2", "Bip001_Spine2"}, {"上半身２", "Bip001_Spine2"},
+        {"首", "Bip001_Neck"}, {"頭", "Bip001_Head"},
+        {"左肩", "Bip001_L_Clavicle"}, {"左腕", "Bip001_L_UpperArm"}, {"左ひじ", "Bip001_L_Forearm"}, {"左手首", "Bip001_L_Hand"},
+        {"右肩", "Bip001_R_Clavicle"}, {"右腕", "Bip001_R_UpperArm"}, {"右ひじ", "Bip001_R_Forearm"}, {"右手首", "Bip001_R_Hand"},
+        {"左足", "Bip001_L_Thigh"}, {"左ひざ", "Bip001_L_Calf"}, {"左足首", "Bip001_L_Foot"}, {"左つま先", "Bip001_L_Toe0"},
+        {"右足", "Bip001_R_Thigh"}, {"右ひざ", "Bip001_R_Calf"}, {"右足首", "Bip001_R_Foot"}, {"右つま先", "Bip001_R_Toe0"},
+        {"左親指０", "Bip001_L_Finger0"}, {"左親指１", "Bip001_L_Finger01"}, {"左親指２", "Bip001_L_Finger02"},
+        {"左人指１", "Bip001_L_Finger1"}, {"左人指２", "Bip001_L_Finger11"}, {"左人指３", "Bip001_L_Finger12"},
+        {"左中指１", "Bip001_L_Finger2"}, {"左中指２", "Bip001_L_Finger21"}, {"左中指３", "Bip001_L_Finger22"},
+        {"左薬指１", "Bip001_L_Finger3"}, {"左薬指２", "Bip001_L_Finger31"}, {"左薬指３", "Bip001_L_Finger32"},
+        {"左小指１", "Bip001_L_Finger4"}, {"左小指２", "Bip001_L_Finger41"}, {"左小指３", "Bip001_L_Finger42"},
+        {"右親指０", "Bip001_R_Finger0"}, {"右親指１", "Bip001_R_Finger01"}, {"右親指２", "Bip001_R_Finger02"},
+        {"右人指１", "Bip001_R_Finger1"}, {"右人指２", "Bip001_R_Finger11"}, {"右人指３", "Bip001_R_Finger12"},
+        {"右中指１", "Bip001_R_Finger2"}, {"右中指２", "Bip001_R_Finger21"}, {"右中指３", "Bip001_R_Finger22"},
+        {"右薬指１", "Bip001_R_Finger3"}, {"右薬指２", "Bip001_R_Finger31"}, {"右薬指３", "Bip001_R_Finger32"},
+        {"右小指１", "Bip001_R_Finger4"}, {"右小指２", "Bip001_R_Finger41"}, {"右小指３", "Bip001_R_Finger42"},
+    };
+    if (auto jit = jpTable.find(rawName); jit != jpTable.end()) return jit->second;
+
     const auto n = NormalizeBoneName(rawName);
     static const std::unordered_map<std::string, std::string> table{
         // Spine & Head (GFL2 + Bip001 + Humanoid)
@@ -139,11 +162,15 @@ TargetSkeleton ReadTarget(const Json& ref) {
     }
 
     std::unordered_map<std::string, int> pathToIndex;
+    std::set<std::string> usedSemantic;
     for (const auto& b : ref.at("bones")) {
         TargetBone tb;
         tb.actualName = b.at("name").get<std::string>();
         tb.path = b.at("path").get<std::string>();
         tb.semanticName = ToSemanticBone(tb.actualName);
+        if (!tb.semanticName.empty() && !usedSemantic.insert(tb.semanticName).second) {
+            tb.semanticName.clear();
+        }
         const std::string parentPath = b.value("parent_path", std::string{});
         auto pit = pathToIndex.find(parentPath);
         tb.parent = pit != pathToIndex.end() ? pit->second : -1;
@@ -342,6 +369,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         fs::path sourcePath, refPath, outPath;
         std::string clipId = "clip_imported", clipName;
+        int actorRole = 1;
         for (int i = 1; i + 1 < argc; i += 2) {
             std::wstring flag = argv[i];
             std::wstring val = argv[i + 1];
@@ -350,6 +378,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (flag == L"--output") outPath = val;
             else if (flag == L"--id") clipId = Utf8(val);
             else if (flag == L"--name") clipName = Utf8(val);
+            else if (flag == L"--actor") actorRole = (val == L"0") ? 0 : 1;
         }
         if (sourcePath.empty() || refPath.empty() || outPath.empty()) {
             throw std::runtime_error("用法: GFL2.AnimationImport.exe --source <vmd|fbx> --reference <skeleton.json> --output <out.json> [--id <id>] [--name <name>]");
@@ -379,6 +408,7 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("僅支援 .vmd 與 .fbx 動畫檔案");
         }
 
+        result["actor"] = actorRole;
         fs::create_directories(outPath.parent_path());
         std::ofstream out(outPath, std::ios::binary);
         out << result.dump(2);

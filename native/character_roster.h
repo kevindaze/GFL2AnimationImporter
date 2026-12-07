@@ -28,6 +28,17 @@ inline std::string Lower(std::string_view s) {
     return out;
 }
 
+// Non-humanoid pets, props, or internal helper rigs that should never appear in character menus
+inline bool IsNonCharacterModel(const std::string& rawName) {
+    std::string low = Lower(CanonicalId(rawName));
+    if (low.empty()) return true;
+    for (const char* bad : {"puppy", "ryu_mmd", "ryu [", "dinergate", "visual_mesh",
+                            "cameraanim", "btn_", "drone", "turret", "dummy", "prop_"}) {
+        if (low.find(bad) != std::string::npos) return true;
+    }
+    return false;
+}
+
 // Complete playable Doll roster matched against GFL2 client internal model prefixes
 inline const std::vector<std::pair<std::string, std::string>>& BuiltInCharacters() {
     static const std::vector<std::pair<std::string, std::string>> list{
@@ -96,7 +107,8 @@ inline const std::vector<std::pair<std::string, std::string>>& BuiltInCharacters
         {"Sakura", "櫻 (Sakura)"},
         {"Sextans", "六分儀 (Sextans)"},
         {"Soppo", "SOP-II (Soppo)"},
-        {"Welrod", "威爾德 (Welrod)"}
+        {"Welrod", "威爾德 (Welrod)"},
+        {"Mayling", "美玲 (Mayling)"}
     };
     return list;
 }
@@ -236,11 +248,14 @@ struct Entry {
 struct Whitelist {
     std::set<std::string> disabled;
     std::set<std::string> discoveredModels;
+    std::map<std::string, std::string> skinBindings; // baseKey -> bound modelId (e.g. "Leva" -> "LevaSSR0102")
 
     bool Allows(const std::string& modelId) const {
         std::string id = CanonicalId(modelId);
         if (id.empty()) return false;
         if (disabled.contains(id)) return false;
+        std::string bk = BaseCharacterKey(id);
+        if (!bk.empty() && disabled.contains(bk)) return false;
         std::string low = Lower(id);
         for (const auto& d : disabled) {
             if (low.starts_with(Lower(d))) return false;
@@ -249,15 +264,41 @@ struct Whitelist {
     }
 
     void Toggle(const std::string& id) {
-        std::string c = CanonicalId(id);
+        std::string c = BaseCharacterKey(id);
+        if (c.empty()) c = CanonicalId(id);
         if (c.empty()) return;
         if (disabled.contains(c)) disabled.erase(c);
         else disabled.insert(c);
     }
 
+    void BindSkin(const std::string& baseKeyOrModel, const std::string& modelId) {
+        std::string bk = BaseCharacterKey(baseKeyOrModel);
+        std::string mid = CanonicalId(modelId);
+        if (!bk.empty() && !mid.empty()) skinBindings[bk] = mid;
+    }
+
+    // Given a base character key (e.g. "Leva") or modelId, return the bound skin if one is bound,
+    // otherwise the shortest discovered model for that base character, otherwise the input itself.
+    std::string ResolveBoundModel(const std::string& idOrBase) const {
+        std::string c = CanonicalId(idOrBase);
+        if (c.empty()) return {};
+        std::string bk = BaseCharacterKey(c);
+        // If caller explicitly passed a full skin modelId that exists in discoveredModels, honor it when different from baseKey
+        if (Lower(c) != Lower(bk) && discoveredModels.contains(c)) return c;
+        auto it = skinBindings.find(bk);
+        if (it != skinBindings.end() && !it->second.empty()) return it->second;
+        std::string best;
+        for (const auto& m : discoveredModels) {
+            if (BaseCharacterKey(m) == bk) {
+                if (best.empty() || m.size() < best.size()) best = m;
+            }
+        }
+        return best.empty() ? c : best;
+    }
+
     void RegisterDiscovered(const std::string& modelId) {
         std::string c = CanonicalId(modelId);
-        if (!c.empty()) discoveredModels.insert(c);
+        if (!c.empty() && !IsNonCharacterModel(c)) discoveredModels.insert(c);
     }
 
     std::vector<Entry> BuildRoster() const {
@@ -290,7 +331,7 @@ struct Whitelist {
     }
 
     Json Encode() const {
-        return Json{{"schema", 1}, {"disabled", disabled}};
+        return Json{{"schema", 2}, {"disabled", disabled}, {"skin_bindings", skinBindings}};
     }
 
     bool Read(const Json& j) {
@@ -299,8 +340,13 @@ struct Whitelist {
                 disabled = j.get<std::set<std::string>>();
                 return true;
             }
-            if (j.is_object() && j.contains("disabled") && j["disabled"].is_array()) {
-                disabled = j["disabled"].get<std::set<std::string>>();
+            if (j.is_object()) {
+                if (j.contains("disabled") && j["disabled"].is_array()) {
+                    disabled = j["disabled"].get<std::set<std::string>>();
+                }
+                if (j.contains("skin_bindings") && j["skin_bindings"].is_object()) {
+                    skinBindings = j["skin_bindings"].get<std::map<std::string, std::string>>();
+                }
                 return true;
             }
             return false;

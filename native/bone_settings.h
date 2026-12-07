@@ -76,25 +76,36 @@ inline std::string Group(const std::string& name) {
     const auto low = Lower(name);
     if (low.find("finger") != std::string::npos || low.find("thumb") != std::string::npos ||
         low.find("index") != std::string::npos || low.find("middle") != std::string::npos ||
-        low.find("ring") != std::string::npos || low.find("pinky") != std::string::npos)
+        low.find("ring") != std::string::npos || low.find("pinky") != std::string::npos ||
+        name.find("指") != std::string::npos)
         return "手指";
     if (low.find("shoulder") != std::string::npos || low.find("scapula") != std::string::npos ||
         low.find("clavicle") != std::string::npos || low.find("elbow") != std::string::npos ||
         low.find("wrist") != std::string::npos || low.find("arm") != std::string::npos ||
-        low.find("hand") != std::string::npos)
+        low.find("hand") != std::string::npos ||
+        name.find("肩") != std::string::npos || name.find("腕") != std::string::npos ||
+        name.find("ひじ") != std::string::npos || name.find("手首") != std::string::npos ||
+        name.find("手捩") != std::string::npos)
         return "手臂／手腕";
     if (low.find("head") != std::string::npos || low.find("neck") != std::string::npos ||
         low.find("face") != std::string::npos || low.find("eye") != std::string::npos ||
-        low.find("jaw") != std::string::npos)
+        low.find("jaw") != std::string::npos ||
+        name.find("頭") != std::string::npos || name.find("首") != std::string::npos ||
+        name.find("目") != std::string::npos || name.find("顔") != std::string::npos)
         return "頭／頸／臉";
     if (low.find("spine") != std::string::npos || low.find("chest") != std::string::npos ||
         low.find("pelvis") != std::string::npos || low == "root_m" || low == "root" ||
-        low == "root2" || low == "bip001")
+        low == "root2" || low == "bip001" ||
+        name.find("センター") != std::string::npos || name.find("グルーブ") != std::string::npos ||
+        name.find("上半身") != std::string::npos || name.find("下半身") != std::string::npos ||
+        name.find("腰") != std::string::npos || name.find("全ての親") != std::string::npos)
         return "腰／脊椎／骨架根";
     if (low.find("hip") != std::string::npos || low.find("thigh") != std::string::npos ||
         low.find("knee") != std::string::npos || low.find("calf") != std::string::npos ||
         low.find("ankle") != std::string::npos || low.find("foot") != std::string::npos ||
-        low.find("toe") != std::string::npos)
+        low.find("toe") != std::string::npos ||
+        name.find("足") != std::string::npos || name.find("ひざ") != std::string::npos ||
+        name.find("つま先") != std::string::npos)
         return "腿／腳";
     if (low.find("hair") != std::string::npos || low.find("cloth") != std::string::npos ||
         low.find("piaodai") != std::string::npos || low.find("weapon") != std::string::npos)

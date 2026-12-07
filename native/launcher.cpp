@@ -245,6 +245,88 @@ HMODULE FindRemoteModule(HANDLE proc, const wchar_t* modName, std::wstring* full
     return nullptr;
 }
 
+// DollMI-compatible Unity PlayerSettings.gpuSkinning patcher (required by 3DMigoto VB0/CS character mods).
+// Finds "public.app-category.games" (4-byte length 25 + 4-byte aligned zero padding) in globalgamemanagers,
+// backs up the original once to data\backups\globalgamemanagers.orig, and sets the single byte to 1.
+void EnsureGpuSkinningEnabled(const fs::path& exePath) {
+    try {
+        std::wstring stem = exePath.stem().wstring();
+        fs::path ggm = exePath.parent_path() / (stem + L"_Data") / L"globalgamemanagers";
+        if (!fs::is_regular_file(ggm)) return;
+
+        std::ifstream in(ggm, std::ios::binary);
+        if (!in) return;
+        std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+
+        constexpr std::string_view anchor = "public.app-category.games";
+        auto findAnchor = [&](size_t start) -> size_t {
+            if (start + anchor.size() > data.size()) return std::string::npos;
+            for (size_t i = start; i + anchor.size() <= data.size(); ++i) {
+                if (std::memcmp(data.data() + i, anchor.data(), anchor.size()) == 0) return i;
+            }
+            return std::string::npos;
+        };
+
+        size_t pos = findAnchor(4);
+        if (pos == std::string::npos || findAnchor(pos + 1) != std::string::npos) {
+            AppendLog("GPU Skinning: anchor not uniquely found in globalgamemanagers; skipped");
+            return;
+        }
+        uint32_t lenPrefix = 0;
+        std::memcpy(&lenPrefix, data.data() + pos - 4, 4);
+        if (lenPrefix != anchor.size()) {
+            AppendLog("GPU Skinning: unexpected anchor length prefix; skipped");
+            return;
+        }
+        size_t end = pos + anchor.size();
+        size_t off = end + ((4 - (end % 4)) % 4);
+        if (off >= data.size()) return;
+        for (size_t p = end; p < off; ++p) {
+            if (data[p] != 0) {
+                AppendLog("GPU Skinning: non-zero alignment padding; skipped");
+                return;
+            }
+        }
+        if (data[off] == 1) {
+            AppendLog("GPU Skinning: already enabled (1) in globalgamemanagers");
+            return;
+        }
+        if (data[off] != 0) {
+            AppendLog("GPU Skinning: unexpected value " + std::to_string(data[off]) + "; skipped");
+            return;
+        }
+
+        // Back up original file once before modifying
+        fs::path backupDir = HomeDir() / L"data" / L"backups";
+        fs::create_directories(backupDir);
+        fs::path backupPath = backupDir / L"globalgamemanagers.orig";
+        if (!fs::exists(backupPath)) {
+            fs::copy_file(ggm, backupPath);
+        }
+
+        data[off] = 1;
+        fs::path tmp = ggm;
+        tmp += L".gai.tmp";
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+            if (!out) {
+                AppendLog("GPU Skinning: failed to write temp file");
+                return;
+            }
+        }
+        if (!MoveFileExW(tmp.c_str(), ggm.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp.c_str());
+            AppendLog("GPU Skinning: MoveFileExW failed err=" + std::to_string(GetLastError()));
+            return;
+        }
+        AppendLog("GPU Skinning: enabled (0 -> 1) in globalgamemanagers (backup saved to data\\backups\\globalgamemanagers.orig)");
+    } catch (const std::exception& ex) {
+        AppendLog(std::string("GPU Skinning check error: ") + ex.what());
+    }
+}
+
 bool HasVisibleWindow(DWORD pid) {
     struct FindData { DWORD pid; bool found; } data{pid, false};
     EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
@@ -639,19 +721,38 @@ struct App {
                                  L"Launching GF2_Exilium.exe and waiting for initialization…"), true, false);
                     AppendLog("Direct-launching " + Utf8(exePath.wstring()));
 
-                    // Start bundled DollMI 3DMigoto Loader before launching game so external models load automatically
+                    // 1. Enable Unity GPU Skinning (DollMI) so 3DMigoto VB0/ComputeShader character mods work!
+                    EnsureGpuSkinningEnabled(exePath);
+
+                    // 2. Start bundled DollMI 3DMigoto Loader beside Mods\ so external models load automatically
                     fs::create_directories(HomeDir() / L"Mods");
-                    auto dollmiDir = HomeDir() / L"runtime" / L"dollmi";
+                    auto dollmiDir = HomeDir();
                     auto loaderExe = dollmiDir / L"3DMigoto Loader.exe";
+                    if (!fs::is_regular_file(loaderExe)) {
+                        dollmiDir = HomeDir() / L"runtime" / L"dollmi";
+                        loaderExe = dollmiDir / L"3DMigoto Loader.exe";
+                    }
                     if (fs::is_regular_file(loaderExe)) {
                         AppendLog("Starting bundled 3DMigoto Loader (DollMI) from " + Utf8(dollmiDir.wstring()));
                         SHELLEXECUTEINFOW lsei{sizeof(lsei)};
+                        lsei.fMask = SEE_MASK_NOCLOSEPROCESS;
                         lsei.lpVerb = L"open";
                         lsei.lpFile = loaderExe.c_str();
                         auto ldir = dollmiDir.wstring();
                         lsei.lpDirectory = ldir.c_str();
                         lsei.nShow = SW_SHOWMINNOACTIVE;
-                        if (ShellExecuteExW(&lsei)) Sleep(600);
+                        if (ShellExecuteExW(&lsei)) {
+                            Sleep(1500); // Match DollMI warmup window so 3DMigoto Loader is armed
+                            if (lsei.hProcess) {
+                                DWORD ec = 0;
+                                if (GetExitCodeProcess(lsei.hProcess, &ec) && ec != STILL_ACTIVE) {
+                                    AppendLog("Warning: 3DMigoto Loader exited early with code=" + std::to_string(ec));
+                                }
+                                CloseHandle(lsei.hProcess);
+                            }
+                        } else {
+                            AppendLog("Failed to start 3DMigoto Loader err=" + std::to_string(GetLastError()));
+                        }
                     }
 
                     SHELLEXECUTEINFOW sei{sizeof(sei)};

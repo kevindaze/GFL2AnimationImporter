@@ -8,6 +8,7 @@
 #include "../native/free_camera.h"
 #include "../native/external_models.h"
 #include "../native/character_roster.h"
+#include "../native/pmx_loader.h"
 
 int main() {
     // 1. GFL2 bone grouping & 9-DOF settings
@@ -98,6 +99,10 @@ int main() {
            "15-73-A6-FD-35-E8-3A-F6-C4-29-BE-F5-3A-8A-A4-9B");
     GflRoster::Whitelist wl;
     wl.RegisterDiscovered("CharolicSR01(Clone)");
+    wl.RegisterDiscovered("LevaSSR01");
+    wl.RegisterDiscovered("LevaSSR0102");
+    wl.BindSkin("Leva", "LevaSSR0102");
+    assert(wl.ResolveBoundModel("Leva") == "LevaSSR0102");
     assert(wl.Allows("CharolicSR01"));
     wl.Toggle("Charolic");
     assert(!wl.Allows("CharolicSR01"));
@@ -105,6 +110,22 @@ int main() {
     assert(wl2.Read(wl.Encode()));
     assert(!wl2.Allows("CharolicSR01"));
     assert(wl2.Allows("GrozaSR01"));
+    assert(wl2.ResolveBoundModel("Leva") == "LevaSSR0102");
+
+    // 5b. PMX loader smoke test (if local Ryu PMX exists, verify full parse!)
+    {
+        namespace fs = std::filesystem;
+        fs::path ryu = L"G:\\Project\\GFL2-mod\\gfl2-resource\\model\\[MOD] man Ryu ~ to ~ (naked)\\カスタム少女.pmx";
+        if (fs::is_regular_file(ryu)) {
+            GflPmx::Model m;
+            std::string err;
+            assert(GflPmx::LoadPmxFile(ryu, m, err));
+            assert(m.vertices.size() > 1000 && m.bones.size() > 10 && !m.materials.empty());
+            GflPmx::RgbaImage img;
+            assert(GflPmx::LoadBmpRgba(ryu.parent_path() / L"t000.bmp", img));
+            assert(img.width == 1024 && img.height == 1024 && img.rgba.size() == 1024u * 1024u * 4u);
+        }
+    }
 
     // 6. DollMI / 3DMigoto External Models scanner & bridge
     namespace fs = std::filesystem;

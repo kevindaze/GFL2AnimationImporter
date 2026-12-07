@@ -54,6 +54,7 @@ struct Clip {
     std::string id;
     std::string name;
     std::string targetCharacter;
+    int actor = 1; // 0 = master (Ryu), 1 = partner (Doll)
     bool absolute = true;
     float duration = 0.f;
     std::vector<Track> tracks;
@@ -67,6 +68,7 @@ struct Clip {
             candidate.name = j.at("name").get<std::string>();
             candidate.duration = j.at("duration").get<float>();
             candidate.targetCharacter = j.value("target_character", std::string{});
+            candidate.actor = j.value("actor", 1);
             candidate.absolute = j.value("rotation_space", std::string("absolute_local")) == "absolute_local";
             if (candidate.id.empty() || candidate.id.size() > 120 || candidate.name.empty() || candidate.name.size() > 200 ||
                 !std::isfinite(candidate.duration) || candidate.duration < 0.05f) return false;
@@ -133,6 +135,7 @@ struct Clip {
             {"version", 1},
             {"id", id},
             {"name", name},
+            {"actor", actor},
             {"target_character", targetCharacter},
             {"rotation_space", absolute ? "absolute_local" : "additive_local"},
             {"duration", duration},
@@ -148,6 +151,7 @@ inline Json Slice(const Clip& clip, float start, float end, const std::string& i
     Clip out;
     out.id = id;
     out.name = name;
+    out.actor = clip.actor;
     out.targetCharacter = clip.targetCharacter;
     out.absolute = clip.absolute;
     out.duration = end - start;

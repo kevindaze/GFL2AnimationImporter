@@ -45,11 +45,12 @@ std::wstring transientError;
 
 Snapshot snap;
 std::map<std::string, bool> groups{
-    {"secImport", true}, {"secLibrary", true},
-    {"secPlayback", true}, {"secPairs", true}, {"secSlots", true},
+    {"secImport", true}, {"secMasterLibrary", true}, {"secLibrary", true},
+    {"secCalibration", true}, {"grpPairList", true}, {"grpPartnerCal", true}, {"grpMasterCal", true},
+    {"secPresets", true}, {"grpSlotList", false},
     {"secBones", true}, {"secFreecam", true},
-    {"secExtModels", true}, {"secSpawn", true}, {"secWhitelist", false},
-    {"grpTrim", false}, {"grpPairList", true}, {"grpSlotList", false}
+    {"secExtModels", true}, {"secMaster", true}, {"secSpawn", true}, {"secWhitelist", false},
+    {"grpTrim", false}, {"grpMasterTrim", false}
 };
 
 struct SliderState {
@@ -241,16 +242,18 @@ void OpenFilePicker(HWND wnd, Action action) {
     ofn.hwndOwner = wnd;
     ofn.lpstrFile = path;
     ofn.nMaxFile = 32768;
-    const bool isSave = (action == Action::ExportSlice);
-    if (action == Action::ImportAnimFile) {
+    const bool isSave = (action == Action::ExportSlice || action == Action::MasterExportSlice);
+    if (action == Action::ImportAnimFile || action == Action::ImportMasterAnimFile) {
         ofn.lpstrFilter = L"VMD / FBX 動畫\0*.vmd;*.fbx\0VMD (*.vmd)\0*.vmd\0FBX (*.fbx)\0*.fbx\0\0";
         ofn.lpstrDefExt = L"vmd";
-        ofn.lpstrTitle = L(L"選擇 VMD 或 FBX 動畫檔", L"Select VMD or FBX Animation");
+        ofn.lpstrTitle = (action == Action::ImportMasterAnimFile)
+            ? L(L"選擇主控 (Ryu) VMD 或 FBX 動畫檔", L"Select Master VMD or FBX Animation")
+            : L(L"選擇配角 VMD 或 FBX 動畫檔", L"Select Partner VMD or FBX Animation");
     } else {
         ofn.lpstrFilter = L"GFL2 動畫 JSON\0*.json\0\0";
         ofn.lpstrDefExt = L"json";
         ofn.lpstrTitle = isSave ? L(L"另存動畫片段 JSON", L"Export Clip JSON") : L(L"選擇動畫 JSON", L"Import Animation JSON");
-        if (isSave) wcscpy_s(path, L"gfl2_clip.json");
+        if (isSave) wcscpy_s(path, action == Action::MasterExportSlice ? L"gfl2_master_clip.json" : L"gfl2_clip.json");
     }
     ofn.Flags = isSave ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR)
                        : (OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR);
@@ -315,6 +318,7 @@ bool AddGroup(const std::string& key, const std::wstring& label, const std::wstr
 }
 
 std::wstring MotionDisplayName(const std::string& id) {
+    if (id.empty() || id == "none") return L(L"無", L"None");
     if (id == "builtin:raise_left") return L(L"內建測試：舉左手", L"Built-in: Raise Left Arm");
     if (id == "builtin:raise_right") return L(L"內建測試：舉右手", L"Built-in: Raise Right Arm");
     if (id == "builtin:raise_both") return L(L"內建測試：舉雙手", L"Built-in: Raise Both Arms");
@@ -346,88 +350,136 @@ void BuildRows() {
     }
 
     if (currentPage == 0) {
-        // Page 0: VMD / FBX Animation Import
+        // Page 0: EAI-style Master & Partner VMD / FBX Animation Import
         if (AddSection("secImport", L(L"匯入 VMD / FBX 動畫", L"Import VMD / FBX Animation"))) {
             std::wstring impLabel = !snap.selectedActorName.empty() ? Wide(snap.selectedActorName)
                                   : !snap.importTargetId.empty() ? Wide(snap.importTargetId)
                                   : L(L"請選擇角色", L"Select Character");
-            AddRow(std::wstring(L(L"目標角色（白名單）：", L"Target (Whitelist): ")) + impLabel + L" ▼",
+            AddRow(std::wstring(L(L"互動目標角色（母模型）：", L"Partner Target (Base): ")) + impLabel + L" ▼",
                    Action::ImportSelectTarget);
             AddPairRow(
-                snap.importing ? L(L"匯入中…", L"Importing…") : L(L"匯入 VMD / FBX", L"Import VMD / FBX"),
+                snap.importing ? L(L"匯入中…", L"Importing…") : L(L"導入主控 FBX / VMD", L"Import Master FBX/VMD"),
+                Action::ImportMasterAnimFile,
+                L(L"導入主控 JSON", L"Import Master JSON"),
+                Action::ImportMasterAnimJson);
+            rows.back().leftDisabled = snap.importing;
+            AddPairRow(
+                snap.importing ? L(L"匯入中…", L"Importing…") : L(L"導入配角 FBX / VMD", L"Import Partner FBX/VMD"),
                 Action::ImportAnimFile,
-                L(L"匯入動畫 JSON", L"Import JSON"),
+                L(L"導入配角 JSON", L"Import Partner JSON"),
                 Action::ImportAnimJson);
             rows.back().leftDisabled = snap.importing || (snap.selectedActorId == 0 && snap.importTargetId.empty());
-            AddNotice(L(L"選擇白名單角色時會自動生成並切換為使用中角色，再點「匯入 VMD / FBX」。",
-                        L"Selecting a whitelisted character auto-spawns and activates her before VMD/FBX import."));
-            AddNotice(L(L"支援 MMD VMD（含足部 IK 解算）與標準 FBX 骨架動畫。",
-                        L"Supports MMD VMD (with leg IK) and standard FBX skeletal animations."));
+            AddNotice(L(L"導入主控動畫會自動使用 Ryu MMD 骨架（若尚未生成會自動生成）；導入配角動畫會套用所選母模型。",
+                        L"Master import targets Ryu MMD (auto-spawns if needed); Partner import targets the selected Doll."));
+            AddNotice(L(L"支援 MMD VMD（含日文骨名與足部 IK 解算）與標準 FBX 骨架動畫。",
+                        L"Supports MMD VMD (Japanese bones & leg IK) and standard FBX skeletal animations."));
         }
-        if (AddSection("secLibrary", L(L"已匯入動畫庫", L"Imported Animation Library"))) {
-            if (snap.clips.empty()) {
-                AddNotice(L(L"尚未匯入外部動畫（可在「動畫與配對」先用內建舉手測試骨架）。",
-                            L"No external clips imported yet."));
-            } else {
-                for (int i = 0; i < int(snap.clips.size()); ++i) {
-                    Row r;
-                    r.label = std::to_wstring(i + 1) + L". " + Wide(snap.clips[i].name) + L" (" + Seconds(snap.clips[i].duration) + L"s)";
-                    r.action = Action::SelectMotion;
-                    r.key = "clip:" + snap.clips[i].id;
-                    r.index = i;
-                    r.isClipRow = true;
-                    rows.push_back(std::move(r));
-                }
+        if (AddSection("secMasterLibrary", L(L"主控動畫列表 (Ryu)", L"Master Animation List (Ryu)"))) {
+            int num = 0;
+            for (int i = 0; i < int(snap.clips.size()); ++i) {
+                if (snap.clips[i].actor != 0) continue;
+                Row r;
+                r.label = std::to_wstring(++num) + L". " + Wide(snap.clips[i].name) + L" (" + Seconds(snap.clips[i].duration) + L"s)";
+                r.action = Action::MasterSelectMotion;
+                r.key = "clip:" + snap.clips[i].id;
+                r.index = i;
+                r.isClipRow = true;
+                rows.push_back(std::move(r));
+            }
+            if (num == 0) {
+                AddNotice(L(L"尚未導入主控動畫（請按上方「導入主控 FBX / VMD」）。", L"No master clips imported yet."));
+            }
+        }
+        if (AddSection("secLibrary", L(L"互動動畫列表（配角）", L"Partner Animation List"))) {
+            int num = 0;
+            for (int i = 0; i < int(snap.clips.size()); ++i) {
+                if (snap.clips[i].actor == 0) continue;
+                Row r;
+                r.label = std::to_wstring(++num) + L". " + Wide(snap.clips[i].name) + L" (" + Seconds(snap.clips[i].duration) + L"s)";
+                r.action = Action::SelectMotion;
+                r.key = "clip:" + snap.clips[i].id;
+                r.index = i;
+                r.isClipRow = true;
+                rows.push_back(std::move(r));
+            }
+            if (num == 0) {
+                AddNotice(L(L"尚未導入配角動畫（可在「動畫與配對」先用內建舉手測試骨架）。",
+                            L"No partner clips imported yet."));
             }
         }
     } else if (currentPage == 1) {
-        // Page 1: Animation Playback & Paired Presets / Hotkeys
-        if (AddSection("secPlayback", L(L"角色動畫調整與播放", L"Animation Playback & Calibration"))) {
-            AddRow(std::wstring(L(L"選擇動畫：", L"Motion: ")) + MotionDisplayName(snap.selectedMotion) + L" ▼", Action::SelectMotion, -1);
+        // Page 1: Exact EAI Layout (校準模式 + 互動預設)
+        auto buildCalBlock = [&](bool isMaster) {
+            const float dur = isMaster ? snap.masterDuration : snap.duration;
+            const float curT = isMaster ? snap.masterTime : snap.time;
+            const float rStart = isMaster ? snap.masterRangeStart : snap.rangeStart;
+            const float rEnd = isMaster ? snap.masterRangeEnd : snap.rangeEnd;
+            const bool isLoop = isMaster ? snap.masterLoop : snap.loop;
+            const bool isPaused = isMaster ? snap.masterPaused : snap.paused;
+            const bool isRangeLoop = isMaster ? snap.masterRangeLoop : snap.rangeLoop;
+            const float spdVal = isMaster ? snap.masterSpeed : snap.speed;
+            const std::string& mot = isMaster ? snap.masterMotion : snap.selectedMotion;
+
+            AddRow(std::wstring(L(L"選擇動畫：", L"Animation: ")) + MotionDisplayName(mot) + L" ▼",
+                   isMaster ? Action::MasterSelectMotion : Action::SelectMotion, -1, 0.f, 1);
             AddPairRow(
-                snap.loop ? L(L"☑ 循環播放", L"☑ Loop") : L(L"☐ 循環播放", L"☐ Loop"), Action::ToggleLoop,
-                snap.playing ? L(L"■ 停止動畫", L"■ Stop") : L(L"▶ 播放動畫", L"▶ Play"),
-                snap.playing ? Action::StopMotion : Action::PlayMotion);
+                isLoop ? L(L"☑ 循環校準動畫", L"☑ Loop") : L(L"☐ 循環校準動畫", L"☐ Loop"),
+                isMaster ? Action::MasterToggleLoop : Action::ToggleLoop,
+                snap.syncAnimations ? L(L"☑ 同步主控／配角動畫", L"☑ Sync Master/Partner") : L(L"☐ 同步主控／配角動畫", L"☐ Sync Master/Partner"),
+                Action::SyncAnimations, 0, 0, 1);
+            AddPairRow(L(L"播放動畫", L"Play Animation"), isMaster ? Action::MasterPlay : Action::PlayMotion,
+                       L(L"停止動畫", L"Stop Animation"), isMaster ? Action::MasterStop : Action::StopMotion, 0, 0, 1);
             {
                 Row spd;
                 spd.label = L(L"播放速度 (倍)", L"Speed (x)");
                 spd.slider = true;
-                spd.action = Action::SetSpeed;
-                spd.value = snap.speed;
+                spd.action = isMaster ? Action::MasterSetSpeed : Action::SetSpeed;
+                spd.value = spdVal;
                 spd.low = 0.2f;
                 spd.high = 2.0f;
                 spd.step = 0.1f;
+                spd.depth = 1;
                 rows.push_back(std::move(spd));
             }
-            if (snap.duration > 0.f) {
-                AddRow(snap.paused ? L(L"▶ 繼續播放時間軸", L"▶ Resume Timeline") : L(L"⏸ 暫停時間軸", L"⏸ Pause Timeline"), Action::TogglePause);
+            if (dur > 0.f) {
+                AddRow(L(L"繼續／暫停播放時間軸", L"Resume / Pause Timeline"),
+                       isMaster ? Action::MasterTogglePause : Action::TogglePause, 0, 0.f, 1);
                 Row tl;
                 tl.slider = true;
-                tl.action = Action::SeekTime;
-                tl.value = snap.time;
+                tl.action = isMaster ? Action::MasterSeekTime : Action::SeekTime;
+                tl.value = curT;
                 tl.low = 0.f;
-                tl.high = std::max(0.2f, snap.duration);
+                tl.high = std::max(0.2f, dur);
                 tl.step = 1.f / 30.f;
+                tl.depth = 1;
                 rows.push_back(std::move(tl));
 
-                AddPairRow(L(L"◀ 前一格 (-1/30s)", L"◀ Step Back"), Action::StepFrame,
-                           L(L"後一格 (+1/30s) ▶", L"Step Fwd ▶"), Action::StepFrame, -1, 1);
+                AddPairRow(L(L"前一格", L"Prev Frame"), isMaster ? Action::MasterStepFrame : Action::StepFrame,
+                           L(L"後一格", L"Next Frame"), isMaster ? Action::MasterStepFrame : Action::StepFrame, -1, 1, 1);
 
-                if (AddGroup("grpTrim", L(L"動畫裁剪與輸出", L"Clip Trim & Export"), L"", 1)) {
-                    AddPairRow(std::wstring(L(L"標記起點：", L"Mark In: ")) + Seconds(snap.rangeStart) + L"s", Action::MarkIn,
-                               std::wstring(L(L"標記終點：", L"Mark Out: ")) + Seconds(snap.rangeEnd) + L"s", Action::MarkOut, 0, 0, 1);
-                    AddPairRow(snap.rangeLoop ? L(L"☑ 區間循環", L"☑ Range Loop") : L(L"☐ 區間循環", L"☐ Range Loop"), Action::ToggleRangeLoop,
-                               L(L"重設區間", L"Reset Range"), Action::ResetRange, 0, 0, 1);
-                    AddPairRow(L(L"保存動畫片段", L"Save Slice"), Action::SaveSlice,
-                               L(L"另存 JSON", L"Export JSON"), Action::ExportSlice, 0, 0, 1);
+                if (AddGroup(isMaster ? "grpMasterTrim" : "grpTrim", L(L"動畫裁剪", L"Trim Clip"), L"", 1)) {
+                    AddPairRow(std::wstring(L(L"標記起點：", L"Start: ")) + Seconds(rStart),
+                               isMaster ? Action::MasterMarkIn : Action::MarkIn,
+                               std::wstring(L(L"標記終點：", L"End: ")) + Seconds(rEnd),
+                               isMaster ? Action::MasterMarkOut : Action::MarkOut, 0, 0, 2);
+                    AddNotice(std::wstring(L(L"區間長度：", L"Length: ")) + Seconds(std::max(0.f, rEnd - rStart)) + L(L" 秒", L" s"), 2);
+                    AddPairRow(isRangeLoop ? L(L"☑ 區間循環", L"☑ Range Loop") : L(L"☐ 區間循環", L"☐ Range Loop"),
+                               isMaster ? Action::MasterToggleRangeLoop : Action::ToggleRangeLoop,
+                               L(L"重設區間", L"Reset Range"),
+                               isMaster ? Action::MasterResetRange : Action::ResetRange, 0, 0, 2);
+                    AddPairRow(L(L"保存動畫", L"Save Clip"), isMaster ? Action::MasterSaveSlice : Action::SaveSlice,
+                               L(L"另存動畫片段", L"Export Clip"), isMaster ? Action::MasterExportSlice : Action::ExportSlice, 0, 0, 2);
                 }
+            } else if (isMaster) {
+                AddNotice(L(L"尚未選擇主控動畫（請先在「動畫匯入」導入主控 FBX / VMD）。", L"No master clip selected."), 1);
             }
-        }
+            (void)isPaused;
+        };
 
-        if (AddSection("secPairs", L(L"動畫配對與快捷鍵", L"Paired Animations & Hotkeys"))) {
-            if (AddGroup("grpPairList", L(L"已配對動畫", L"Saved Pairs"), std::to_wstring(snap.pairs.size()) + L(L" 組", L" items"))) {
+        if (AddSection("secCalibration", L(L"校準模式", L"Calibration Mode"))) {
+            if (AddGroup("grpPairList", L(L"已配對動畫", L"Paired Animations"), std::to_wstring(snap.pairs.size()) + L(L" 組", L" items"))) {
                 if (snap.pairs.empty()) {
-                    AddNotice(L(L"尚未建立配對動畫（選好動畫與骨架微調後按下方「建立配對」）。", L"No paired presets yet."), 1);
+                    AddNotice(L(L"尚未建立配對動畫", L"No paired animations yet"), 1);
                 } else {
                     for (int i = 0; i < int(snap.pairs.size()); ++i) {
                         Row r;
@@ -441,73 +493,96 @@ void BuildRows() {
                     }
                 }
             }
+            if (AddGroup("grpPartnerCal", L(L"配角動畫校準", L"Partner Calibration"))) buildCalBlock(false);
+            if (AddGroup("grpMasterCal", L(L"主控動畫校準", L"Master Calibration"))) buildCalBlock(true);
+
             AddPairRow(
-                L(L"建立配對動畫", L"Create Pair"), Action::PairCreate,
+                L(L"匯出成配對動畫", L"Export Paired"), Action::PairCreate,
                 snap.selectedPairHasRole ? L(L"更新當前角色參數", L"Update Role Params") : L(L"新增支援當前角色", L"Add Current Role"),
                 Action::PairUpdateRole);
             rows.back().rightDisabled = snap.selectedPairId.empty();
+            AddNotice(snap.selectedPairId.empty() ? L(L"尚未選擇配對動畫", L"No paired animation selected")
+                                                  : L(L"已選擇配對動畫", L"Paired animation selected"));
+            AddNotice(L(L"播放：骨架設定即時套用；停止：還原角色並保留參數。", L"Play applies bone offsets live; Stop restores pose."));
+            AddNotice(L(L"時間軸：拖曳後暫停；每格 1/30 秒。", L"Timeline pauses on drag; 1/30s per frame."));
+        }
 
+        if (AddSection("secPresets", L(L"互動預設", L"Interaction Presets"))) {
             AddRow(snap.allowReuse ? L(L"☑ 啟用角色動畫互用", L"☑ Allow Cross-Character Reuse")
                                    : L(L"☐ 啟用角色動畫互用", L"☐ Allow Cross-Character Reuse"), Action::PairToggleReuse);
-
             AddRow(std::wstring(L(L"選擇插槽：小鍵盤 ", L"Slot: Numpad ")) + std::to_wstring(selectedSlot + 1) + L(L"（點擊切換）", L" (click to cycle)"),
                    Action::SlotTrigger, -1);
             const auto& slot = snap.slots[selectedSlot];
-            AddRow(std::wstring(L(L"指派配對：", L"Assigned Pair: ")) + (slot.enabled ? Wide(slot.pairName) : L(L"未設定", L"Empty")) + L" ▼",
+            AddRow(std::wstring(L(L"已配對動畫：", L"Paired Animation: ")) + (slot.enabled ? Wide(slot.pairName) : L(L"未設定", L"Empty")) + L" ▼",
                    Action::SlotAssign, selectedSlot);
-            AddPairRow(L(L"開始／停止此插槽", L"Play / Stop Slot"), Action::SlotTrigger,
-                       L(L"保存配對與快捷鍵", L"Save Presets"), Action::SavePresets, selectedSlot, 0);
+            AddRow(L(L"開始／停止互動", L"Start / Stop Interaction"), Action::SlotTrigger, selectedSlot);
+            AddRow(L(L"保存設定", L"Save Settings"), Action::SavePresets);
 
-            if (AddGroup("grpSlotList", L(L"九組快捷鍵列表 (Num 1～9)", L"Numpad 1-9 Slots"))) {
+            if (AddGroup("grpSlotList", L(L"九組預設列表", L"Numpad 1-9 Presets"), L(L"開始／停止", L"Start/Stop"))) {
                 for (int i = 0; i < 9; ++i) {
                     const auto& s = snap.slots[i];
-                    std::wstring tag = (snap.activeSlot == i) ? L" [播放中]" : (s.enabled ? L" [已設定]" : L" [空白]");
-                    AddRow(L"Num " + std::to_wstring(i + 1) + L" · " + (s.enabled ? Wide(s.pairName) : L(L"未指派", L"Unassigned")) + tag,
+                    std::wstring tag = (snap.activeSlot == i) ? L" [播放中]" : (s.enabled ? L" [開始／停止]" : L" [空白]");
+                    AddRow(L"小鍵盤 " + std::to_wstring(i + 1) + L" " + (s.enabled ? Wide(s.pairName) : L(L"未設定", L"Empty")) + tag,
                            Action::SlotTrigger, i, 0.f, 1);
                 }
             }
-            AddNotice(L(L"關閉面板並開啟 Num Lock 後，按小鍵盤 1～9 即可快速播放／切換配對動畫。",
-                        L"With panel closed and Num Lock on, press Numpad 1-9 to play/toggle presets."));
+            AddNotice(L(L"小鍵盤 1～9 觸發已設定插槽，需開啟 Num Lock。",
+                        L"Press Numpad 1-9 with Num Lock on to trigger slots."));
         }
     } else if (currentPage == 2) {
-        // Page 2: Skeleton Scan & Bone Adjustments
-        if (AddSection("secBones", L(L"掃描與調整角色骨架", L"Skeleton Scan & Bone Offsets"))) {
-            AddPairRow(L(L"掃描角色全部骨架", L"Scan Character Bones"), Action::ScanBones,
-                       L(L"還原全部骨架預設", L"Reset All Bones"), Action::ResetBones);
+        // Page 2: Skeleton Scan & Bone Adjustments (Partner + Master Ryu)
+        auto buildBoneTree = [&](const std::vector<BoneInfo>& list, const std::string& idPrefix, Action setAct) {
+            std::vector<std::string> categories;
+            for (const auto& b : list) {
+                if (std::find(categories.begin(), categories.end(), b.group) == categories.end()) {
+                    categories.push_back(b.group);
+                }
+            }
+            for (const auto& cat : categories) {
+                if (!AddGroup(idPrefix + "Cat_" + cat, Wide(cat), L"", 1)) continue;
+                for (const auto& b : list) {
+                    if (b.group != cat) continue;
+                    std::wstring nodeName = (b.name == "@root") ? L(L"整個人物（模型根節點）", L"Character Root (@root)") : Wide(b.name);
+                    if (!AddGroup(idPrefix + "Node_" + b.key, nodeName, L(L"9 參數", L"9 params"), 2)) continue;
+                    const bool isRoot = (b.key == "@root");
+                    for (int f = 0; f < 9; ++f) {
+                        Row r;
+                        r.slider = true;
+                        r.action = setAct;
+                        r.index = f;
+                        r.key = b.key;
+                        r.value = b.values[f];
+                        r.depth = 3;
+                        r.low = f < 3 ? (isRoot ? -300.f : -100.f) : f < 6 ? -180.f : 0.1f;
+                        r.high = f < 3 ? (isRoot ? 300.f : 100.f) : f < 6 ? 180.f : 3.0f;
+                        r.step = f < 3 ? 0.1f : f < 6 ? 1.0f : 0.01f;
+                        wchar_t axis = L"XYZ"[f % 3];
+                        r.label = std::wstring(f < 3 ? L(L"位移 ", L"Pos ") : f < 6 ? L(L"旋轉 ", L"Rot ") : L(L"縮放 ", L"Scale ")) + axis;
+                        rows.push_back(std::move(r));
+                    }
+                }
+            }
+        };
+
+        if (AddSection("secBones", L(L"配角骨架調整", L"Partner Skeleton & Bone Offsets"))) {
+            AddPairRow(L(L"掃描配角全部骨架", L"Scan Partner Bones"), Action::ScanBones,
+                       L(L"還原配角骨架預設", L"Reset Partner Bones"), Action::ResetBones);
             if (snap.bones.empty()) {
-                AddNotice(L(L"請先按「掃描角色全部骨架」取得目前角色的完整節點階層。",
-                            L"Click 'Scan Character Bones' to load the active character skeleton."));
+                AddNotice(L(L"請先按「掃描配角全部骨架」取得目前配角的完整節點階層。",
+                            L"Click 'Scan Partner Bones' to load the active partner skeleton."));
             } else {
-                std::vector<std::string> categories;
-                for (const auto& b : snap.bones) {
-                    if (std::find(categories.begin(), categories.end(), b.group) == categories.end()) {
-                        categories.push_back(b.group);
-                    }
-                }
-                for (const auto& cat : categories) {
-                    if (!AddGroup("boneCat_" + cat, Wide(cat), L"", 1)) continue;
-                    for (const auto& b : snap.bones) {
-                        if (b.group != cat) continue;
-                        std::wstring nodeName = (b.name == "@root") ? L(L"整個人物（模型根節點）", L"Character Root (@root)") : Wide(b.name);
-                        if (!AddGroup("boneNode_" + b.key, nodeName, L(L"9 參數", L"9 params"), 2)) continue;
-                        const bool isRoot = (b.key == "@root");
-                        for (int f = 0; f < 9; ++f) {
-                            Row r;
-                            r.slider = true;
-                            r.action = Action::SetBoneValue;
-                            r.index = f;
-                            r.key = b.key;
-                            r.value = b.values[f];
-                            r.depth = 3;
-                            r.low = f < 3 ? (isRoot ? -300.f : -100.f) : f < 6 ? -180.f : 0.1f;
-                            r.high = f < 3 ? (isRoot ? 300.f : 100.f) : f < 6 ? 180.f : 3.0f;
-                            r.step = f < 3 ? 0.1f : f < 6 ? 1.0f : 0.01f;
-                            wchar_t axis = L"XYZ"[f % 3];
-                            r.label = std::wstring(f < 3 ? L(L"位移 ", L"Pos ") : f < 6 ? L(L"旋轉 ", L"Rot ") : L(L"縮放 ", L"Scale ")) + axis;
-                            rows.push_back(std::move(r));
-                        }
-                    }
-                }
+                buildBoneTree(snap.bones, "bone", Action::SetBoneValue);
+            }
+        }
+
+        if (AddSection("secMasterBones", L(L"主控骨架調整 (Ryu)", L"Master Skeleton (Ryu)"))) {
+            AddPairRow(L(L"掃描主控全部骨架", L"Scan Master Bones"), Action::MasterScanBones,
+                       L(L"還原主控骨架預設", L"Reset Master Bones"), Action::MasterResetBones);
+            if (snap.masterBones.empty()) {
+                AddNotice(L(L"尚未載入主控骨架（按「掃描主控全部骨架」會自動生成並掃描 Ryu）。",
+                            L"No master bones yet. Click 'Scan Master Bones' to spawn/scan Ryu."));
+            } else {
+                buildBoneTree(snap.masterBones, "mbone", Action::MasterSetBoneValue);
             }
         }
     } else if (currentPage == 3) {
@@ -553,8 +628,14 @@ void BuildRows() {
             }
         }
     } else if (currentPage == 4) {
-        // Page 4: Character Spawn & Whitelist
-        if (AddSection("secSpawn", L(L"角色生成（自動從磁碟載入）", L"Spawn Character (Auto-Load)"))) {
+        // Page 4: Character Spawn, Master Character (Ryu MMD), Skin Binding & Whitelist
+        if (AddSection("secMaster", L(L"互動主控角色 (Ryu MMD)", L"Master Character (Ryu MMD)"))) {
+            AddPairRow(L(L"生成主控 (Ryu)", L"Spawn Master (Ryu)"), Action::SpawnMasterRyu,
+                       L(L"移除主控角色", L"Remove Master"), Action::RemoveMasterRyu);
+            rows.back().rightDisabled = !snap.masterSpawned;
+            AddNotice(Wide(snap.masterStatus));
+        }
+        if (AddSection("secSpawn", L(L"角色生成與時裝綁定（自動從磁碟載入）", L"Spawn Character & Skin Binding"))) {
             AddRow(L(L"更新角色清單（記憶體＋磁碟）", L"Refresh Characters (RAM + Disk)"), Action::SpawnScanTemplates);
             std::string curBase = snap.spawnSelected.empty() ? "" : GflRoster::BaseCharacterKey(snap.spawnSelected);
             std::wstring baseLabel = curBase.empty() ? L(L"請先選擇", L"Select") : Wide(GflRoster::BaseCharacterLabel(curBase));
@@ -575,17 +656,26 @@ void BuildRows() {
             AddRow(L(L"移除生成角色", L"Remove Spawned Character"), Action::SpawnRemove);
             rows.back().disabled = snap.spawnedIdentity.empty();
             AddNotice(Wide(snap.spawnStatus));
-            AddNotice(L(L"透過 Addressables 自動載入未進入記憶體的角色與時裝，完成後直接生成於鏡頭正前方。",
-                        L"Loads unloaded characters & skins via Addressables and spawns in front of your camera."));
+            AddNotice(L(L"右側選擇時裝即自動綁定至該母模型；其他選單只列母模型名稱並依綁定時裝生成。",
+                        L"Choosing a skin binds it to the base character; other menus list base names only."));
         }
-        if (AddSection("secWhitelist", L(L"角色白名單", L"Character Whitelist"))) {
-            AddRow(L(L"儲存白名單設定", L"Save Whitelist"), Action::WhitelistSave);
-            for (size_t i = 0; i < snap.roster.size(); ++i) {
-                const auto& r = snap.roster[i];
+        if (AddSection("secWhitelist", L(L"角色白名單（母模型）", L"Character Whitelist (Base)"))) {
+            AddRow(L(L"儲存白名單與時裝綁定", L"Save Whitelist & Bindings"), Action::WhitelistSave);
+            std::unordered_map<std::string, bool> seenBase;
+            for (size_t ri = 0; ri < snap.roster.size(); ++ri) {
+                const auto& r = snap.roster[ri];
+                std::string bk = GflRoster::BaseCharacterKey(r.id);
+                if (seenBase.contains(bk)) continue;
+                seenBase[bk] = true;
                 std::wstring mark = r.enabled ? L"☑ " : L"☐ ";
-                std::wstring badge = r.loadedInMemory ? L" ★" : L"";
-                AddRow(mark + Wide(r.label) + badge, Action::WhitelistToggle, int(i), 0.f, 1);
-                rows.back().key = r.id;
+                std::wstring lbl = Wide(GflRoster::BaseCharacterLabel(bk));
+                auto bit = snap.skinBindings.find(bk);
+                if (bit != snap.skinBindings.end() && !bit->second.empty()) {
+                    lbl += L" [" + Wide(GflRoster::SkinLabel(bit->second)) + L"]";
+                }
+                if (r.loadedInMemory) lbl += L" ★";
+                AddRow(mark + lbl, Action::WhitelistToggle, int(ri), 0.f, 1);
+                rows.back().key = bk;
             }
         }
     } else if (currentPage == 5) {
@@ -618,9 +708,11 @@ void BuildRows() {
     }
 }
 
-int SliderTrackLeft(const Row& r) { return r.action == Action::SeekTime ? (14 + r.depth * 12) : std::min(200, panelWidth / 2 - 16); }
-int SliderTrackRight(const Row& r) { return panelWidth - (r.action == Action::SeekTime ? 105 : 74); }
-bool HasFineButtons(const Row& r) { return r.slider && r.action == Action::SetBoneValue; }
+int SliderTrackLeft(const Row& r) { return (r.action == Action::SeekTime || r.action == Action::MasterSeekTime) ? (14 + r.depth * 12) : std::min(200, panelWidth / 2 - 16); }
+int SliderTrackRight(const Row& r) { return panelWidth - ((r.action == Action::SeekTime || r.action == Action::MasterSeekTime) ? 105 : 74); }
+bool HasFineButtons(const Row& r) {
+    return r.slider && (r.action == Action::SetBoneValue || r.action == Action::MasterSetBoneValue);
+}
 constexpr int FineButtonRoom = 26;
 
 int StepButtonHit(const Row& r, int x) {
@@ -734,7 +826,7 @@ void PaintPanel(HWND wnd) {
                 DrawLabel(dc, L(L"刪除", L"Del"), {delX + 4, rowBox.top, rowBox.right - 4, rowBox.bottom}, RGB(245, 140, 140), DT_CENTER);
             } else if (r.slider) {
                 int trL = SliderTrackLeft(r), trR = SliderTrackRight(r);
-                if (r.action != Action::SeekTime) {
+                if (r.action != Action::SeekTime && r.action != Action::MasterSeekTime) {
                     DrawLabel(dc, r.label, {rowBox.left + 6, rowBox.top, trL - 4, rowBox.bottom});
                 }
                 if (HasFineButtons(r)) {
@@ -756,6 +848,8 @@ void PaintPanel(HWND wnd) {
                 wchar_t valBuf[48]{};
                 if (r.action == Action::SeekTime) {
                     swprintf_s(valBuf, L"%.1f / %.1fs", r.value, snap.duration);
+                } else if (r.action == Action::MasterSeekTime) {
+                    swprintf_s(valBuf, L"%.1f / %.1fs", r.value, snap.masterDuration);
                 } else if (r.step < 0.05f) {
                     swprintf_s(valBuf, L"%.2f", r.value);
                 } else {
@@ -1041,7 +1135,7 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             if (x >= delX) {
                 if (executeCmd) executeCmd({Action::DeleteClip, 0, 0.f, snap.clips[row.index].id});
             } else {
-                if (executeCmd) executeCmd({Action::SelectMotion, 0, 0.f, row.key});
+                if (executeCmd) executeCmd({row.action, 0, 0.f, row.key});
                 currentPage = 1;
             }
             Tick(wnd);
@@ -1061,12 +1155,13 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             }
         }
 
-        if (act == Action::ImportAnimFile || act == Action::ImportAnimJson || act == Action::ExportSlice) {
+        if (act == Action::ImportAnimFile || act == Action::ImportAnimJson || act == Action::ExportSlice ||
+            act == Action::ImportMasterAnimFile || act == Action::ImportMasterAnimJson || act == Action::MasterExportSlice) {
             OpenFilePicker(wnd, act);
-        } else if (act == Action::SaveSlice) {
-            std::wstring name = L"新動畫片段";
+        } else if (act == Action::SaveSlice || act == Action::MasterSaveSlice) {
+            std::wstring name = (act == Action::MasterSaveSlice) ? L"新主控片段" : L"新動畫片段";
             if (PromptText(wnd, L(L"保存動畫片段", L"Save Clip Slice"), L(L"片段名稱：", L"Slice name:"), name) && executeCmd) {
-                executeCmd({Action::SaveSlice, 0, 0.f, Utf8(name)});
+                executeCmd({act, 0, 0.f, Utf8(name)});
             }
         } else if (act == Action::SelectMotion && idx == -1) {
             HMENU menu = CreatePopupMenu();
@@ -1075,7 +1170,9 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
                 {"builtin:raise_right", L(L"內建測試：舉右手", L"Built-in: Raise Right Arm")},
                 {"builtin:raise_both", L(L"內建測試：舉雙手", L"Built-in: Raise Both Arms")}
             };
-            for (const auto& c : snap.clips) choices.push_back({"clip:" + c.id, Wide(c.name)});
+            for (const auto& c : snap.clips) {
+                if (c.actor != 0) choices.push_back({"clip:" + c.id, Wide(c.name)});
+            }
             for (size_t k = 0; k < choices.size(); ++k) {
                 AppendMenuW(menu, MF_STRING | (choices[k].first == snap.selectedMotion ? MF_CHECKED : 0), k + 1, choices[k].second.c_str());
             }
@@ -1085,6 +1182,24 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             DestroyMenu(menu);
             if (chosen > 0 && chosen <= choices.size() && executeCmd) {
                 executeCmd({Action::SelectMotion, 0, 0.f, choices[chosen - 1].first});
+            }
+        } else if (act == Action::MasterSelectMotion && idx == -1) {
+            HMENU menu = CreatePopupMenu();
+            std::vector<std::pair<std::string, std::wstring>> choices{
+                {"none", L(L"無", L"None")}
+            };
+            for (const auto& c : snap.clips) {
+                if (c.actor == 0) choices.push_back({"clip:" + c.id, Wide(c.name)});
+            }
+            for (size_t k = 0; k < choices.size(); ++k) {
+                AppendMenuW(menu, MF_STRING | (choices[k].first == snap.masterMotion ? MF_CHECKED : 0), k + 1, choices[k].second.c_str());
+            }
+            POINT pt{16, row.y + row.rowHeight};
+            ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen > 0 && chosen <= choices.size() && executeCmd) {
+                executeCmd({Action::MasterSelectMotion, 0, 0.f, choices[chosen - 1].first});
             }
         } else if (act == Action::SlotTrigger && idx == -1) {
             selectedSlot = (selectedSlot + 1) % 9;
@@ -1101,35 +1216,43 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             if (chosen == 1 && executeCmd) executeCmd({Action::SlotAssign, idx, 0.f, ""});
             else if (chosen >= 2 && chosen - 2 < snap.pairs.size() && executeCmd) executeCmd({Action::SlotAssign, idx, 0.f, snap.pairs[chosen - 2].id});
         } else if (act == Action::ImportSelectTarget) {
+            // ONLY list unique base character names ("母模型"); spawns using bound skin!
             HMENU menu = CreatePopupMenu();
             if (menu) {
-                std::vector<std::string> ids;
+                std::vector<std::string> baseKeys;
+                std::unordered_map<std::string, bool> seen;
+                std::string curSelBase = snap.selectedActorName.empty() ? "" : GflRoster::BaseCharacterKey(snap.selectedActorName);
                 for (const auto& r : snap.roster) {
                     if (!r.enabled) continue;
-                    std::wstring label = Wide(r.label) + (r.loadedInMemory ? L" ★" : L"");
-                    bool checked = (!snap.selectedActorName.empty() &&
-                                    (snap.selectedActorName == r.id || snap.selectedActorName.starts_with(r.id)));
-                    ids.push_back(r.id);
-                    UINT flags = MF_STRING | (checked ? MF_CHECKED : 0);
-                    if (ids.size() > 1 && (ids.size() - 1) % 24 == 0) flags |= MF_MENUBARBREAK;
-                    AppendMenuW(menu, flags, ids.size(), label.c_str());
+                    std::string bk = GflRoster::BaseCharacterKey(r.id);
+                    if (seen.contains(bk)) continue;
+                    seen[bk] = true;
+                    baseKeys.push_back(bk);
+                    std::wstring label = Wide(GflRoster::BaseCharacterLabel(bk));
+                    auto bit = snap.skinBindings.find(bk);
+                    if (bit != snap.skinBindings.end() && !bit->second.empty()) {
+                        label += L" [" + Wide(GflRoster::SkinLabel(bit->second)) + L"]";
+                    }
+                    if (r.loadedInMemory) label += L" ★";
+                    UINT flags = MF_STRING | (bk == curSelBase ? MF_CHECKED : 0);
+                    if (baseKeys.size() > 1 && (baseKeys.size() - 1) % 22 == 0) flags |= MF_MENUBARBREAK;
+                    AppendMenuW(menu, flags, baseKeys.size(), label.c_str());
                 }
-                if (ids.empty()) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L(L"白名單目前沒有啟用的角色", L"No enabled characters in whitelist"));
+                if (baseKeys.empty()) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L(L"白名單目前沒有啟用的角色", L"No enabled characters in whitelist"));
                 POINT pt{16, row.y + row.rowHeight};
                 ClientToScreen(wnd, &pt);
                 auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
                 DestroyMenu(menu);
-                if (chosen > 0 && chosen <= ids.size() && executeCmd) {
-                    executeCmd({Action::ImportSelectTarget, 0, 0.f, ids[chosen - 1]});
+                if (chosen > 0 && chosen <= baseKeys.size() && executeCmd) {
+                    executeCmd({Action::ImportSelectTarget, 0, 0.f, baseKeys[chosen - 1]});
                 }
             }
         } else if (act == Action::SpawnSelect) {
-            // Left dropdown: ONLY show unique base characters; pick each character's default/base model
+            // Left dropdown: ONLY show unique base characters ("母模型"); resolves bound skin automatically!
             HMENU menu = CreatePopupMenu();
             if (menu) {
                 struct BaseChoice {
                     std::string baseKey;
-                    std::string defaultModelId;
                     std::string label;
                     bool loaded = false;
                     int skinCount = 0;
@@ -1142,23 +1265,26 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
                     auto it = baseIdx.find(bk);
                     if (it == baseIdx.end()) {
                         baseIdx[bk] = bases.size();
-                        bases.push_back({bk, r.id, GflRoster::BaseCharacterLabel(bk), r.loadedInMemory, 1});
+                        bases.push_back({bk, GflRoster::BaseCharacterLabel(bk), r.loadedInMemory, 1});
                     } else {
                         auto& b = bases[it->second];
                         b.loaded = b.loaded || r.loadedInMemory;
                         ++b.skinCount;
-                        // Prefer shortest base model (e.g. LevaSSR01 over LevaSSR0101)
-                        if (r.id.size() < b.defaultModelId.size()) b.defaultModelId = r.id;
                     }
                 }
                 std::string curBase = snap.spawnSelected.empty() ? "" : GflRoster::BaseCharacterKey(snap.spawnSelected);
-                for (size_t i = 0; i < bases.size(); ++i) {
-                    std::wstring lbl = Wide(bases[i].label);
-                    if (bases[i].skinCount > 1) lbl += L" (" + std::to_wstring(bases[i].skinCount) + L")";
-                    if (bases[i].loaded) lbl += L" ★";
-                    UINT flags = MF_STRING | (bases[i].baseKey == curBase ? MF_CHECKED : 0);
-                    if (i > 0 && i % 22 == 0) flags |= MF_MENUBARBREAK;
-                    AppendMenuW(menu, flags, i + 1, lbl.c_str());
+                for (size_t bi = 0; bi < bases.size(); ++bi) {
+                    std::wstring lbl = Wide(bases[bi].label);
+                    auto bit = snap.skinBindings.find(bases[bi].baseKey);
+                    if (bit != snap.skinBindings.end() && !bit->second.empty()) {
+                        lbl += L" [" + Wide(GflRoster::SkinLabel(bit->second)) + L"]";
+                    } else if (bases[bi].skinCount > 1) {
+                        lbl += L" (" + std::to_wstring(bases[bi].skinCount) + L")";
+                    }
+                    if (bases[bi].loaded) lbl += L" ★";
+                    UINT flags = MF_STRING | (bases[bi].baseKey == curBase ? MF_CHECKED : 0);
+                    if (bi > 0 && bi % 22 == 0) flags |= MF_MENUBARBREAK;
+                    AppendMenuW(menu, flags, bi + 1, lbl.c_str());
                 }
                 if (bases.empty()) AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L(L"白名單目前沒有啟用的角色", L"No enabled characters"));
                 POINT pt{16, row.y + row.rowHeight};
@@ -1166,11 +1292,11 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
                 auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
                 DestroyMenu(menu);
                 if (chosen > 0 && chosen <= bases.size() && executeCmd) {
-                    executeCmd({Action::SpawnSelect, 0, 0.f, bases[chosen - 1].defaultModelId});
+                    executeCmd({Action::SpawnSelect, 0, 0.f, bases[chosen - 1].baseKey});
                 }
             }
         } else if (act == Action::SpawnSelectSkin) {
-            // Right dropdown: show ONLY skins/variants of the currently selected base character
+            // Right dropdown: show ONLY skins/variants of the currently selected base character & bind on click!
             HMENU menu = CreatePopupMenu();
             if (menu) {
                 std::string curBase = snap.spawnSelected.empty() ? "" : GflRoster::BaseCharacterKey(snap.spawnSelected);
@@ -1188,7 +1314,7 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
                 auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
                 DestroyMenu(menu);
                 if (chosen > 0 && chosen <= skinIds.size() && executeCmd) {
-                    executeCmd({Action::SpawnSelect, 0, 0.f, skinIds[chosen - 1]});
+                    executeCmd({Action::SpawnSelectSkin, 0, 0.f, skinIds[chosen - 1]});
                 }
             }
         } else if (act == Action::FreeCamHotkey) {

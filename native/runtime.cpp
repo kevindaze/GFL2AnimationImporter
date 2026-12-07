@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cwctype>
 #include <cmath>
 #include <deque>
 #include <filesystem>
@@ -27,6 +28,7 @@
 #include "free_camera.h"
 #include "external_models.h"
 #include "character_roster.h"
+#include "pmx_loader.h"
 #include "overlay_panel.h"
 
 namespace fs = std::filesystem;
@@ -65,6 +67,7 @@ struct Api {
     API(Obj, il2cpp_object_get_class, Obj)
     API(Method, il2cpp_object_get_virtual_method, Obj, Method)
     API(Obj, il2cpp_array_new, Obj, uintptr_t)
+    API(Obj, il2cpp_object_new, Obj)
     API(Obj, il2cpp_thread_attach, Obj)
     API(void, il2cpp_thread_detach, Obj)
     API(uint32_t, il2cpp_gchandle_new, Obj, bool)
@@ -89,6 +92,7 @@ struct Api {
     API(const char*, il2cpp_field_get_name, Obj)
     API(Obj, il2cpp_field_get_type, Obj)
     API(void, il2cpp_field_get_value, Obj, Obj, void*)
+    API(Obj, il2cpp_class_from_type, Obj)
 #undef API
 
     void Init(HMODULE game) {
@@ -99,6 +103,7 @@ struct Api {
         LOAD(il2cpp_class_get_method_from_name) LOAD(il2cpp_class_get_type) LOAD(il2cpp_type_get_object)
         LOAD(il2cpp_runtime_invoke) LOAD(il2cpp_object_unbox) LOAD(il2cpp_object_get_class)
         LOAD(il2cpp_object_get_virtual_method) LOAD(il2cpp_array_new) LOAD(il2cpp_thread_attach)
+        TRYLOAD(il2cpp_object_new)
         LOAD(il2cpp_thread_detach) LOAD(il2cpp_gchandle_new) LOAD(il2cpp_gchandle_free)
         LOAD(il2cpp_gchandle_get_target) LOAD(il2cpp_string_length) LOAD(il2cpp_string_chars)
         TRYLOAD(il2cpp_string_new) TRYLOAD(il2cpp_image_get_class_count) TRYLOAD(il2cpp_image_get_class)
@@ -108,6 +113,7 @@ struct Api {
         TRYLOAD(il2cpp_class_get_field_from_name) TRYLOAD(il2cpp_field_static_get_value)
         TRYLOAD(il2cpp_class_get_fields) TRYLOAD(il2cpp_field_get_name)
         TRYLOAD(il2cpp_field_get_type) TRYLOAD(il2cpp_field_get_value)
+        il2cpp_class_from_type = reinterpret_cast<T_il2cpp_class_from_type>(GetProcAddress(game, "il2cpp_class_from_type"));
 #undef TRYLOAD
 #undef LOAD
     }
@@ -266,6 +272,16 @@ struct Methods {
     Method renForceOffGet = nullptr, renForceOffSet = nullptr, renLayerMaskGet = nullptr, renLayerMaskSet = nullptr;
     Method renIsVisible = nullptr, renBounds = nullptr;
     Method matShader = nullptr, matHasProp = nullptr, matGetFloat = nullptr, matGetKeywords = nullptr;
+    // Runtime PMX -> Unity Mesh / Texture2D / Material / SkinnedMeshRenderer builders
+    Obj goClass = nullptr, tfClass = nullptr, meshClass = nullptr, matClass = nullptr, tex2dClass = nullptr;
+    Obj vec3Class = nullptr, vec2Class = nullptr, bwClass = nullptr, mat4Class = nullptr, int32Class = nullptr, byteClass = nullptr;
+    Method goCtorName = nullptr, goAddComp = nullptr;
+    Method meshCtor = nullptr, meshSetVerts = nullptr, meshSetNormals = nullptr, meshSetUv = nullptr;
+    Method meshSetBoneWeights = nullptr, meshSetBindposes = nullptr, meshSetSubMeshCount = nullptr;
+    Method meshSetTriangles = nullptr, meshRecalcBounds = nullptr;
+    Method tex2dCtor = nullptr, tex2dCtor2 = nullptr, tex2dLoadRaw = nullptr, tex2dApply = nullptr;
+    Method shaderFind = nullptr, matCtor = nullptr, matSetTex = nullptr, matSetColor = nullptr;
+    Method smrSetSharedMesh = nullptr, smrSetBones = nullptr, smrSetRootBone = nullptr, renSetSharedMats = nullptr;
     // Optional: Unity Addressables on-demand prefab loading
     Method ieGetEnumerator = nullptr, itMoveNext = nullptr, itCurrent = nullptr;
     Method colCount = nullptr, colCopyTo = nullptr, listGetItem = nullptr;
@@ -369,10 +385,77 @@ struct Methods {
             renBounds = api.TryGet(ren, "get_bounds", 0);
         }
         if (auto mat = api.Class("UnityEngine", "Material")) {
+            matClass = mat;
             matShader = api.TryGet(mat, "get_shader", 0);
             matHasProp = api.TryGetWithParam0(mat, "HasProperty", 1, "System.String");
             matGetFloat = api.TryGetWithParam0(mat, "GetFloat", 1, "System.String");
             matGetKeywords = api.TryGet(mat, "get_shaderKeywords", 0);
+            matCtor = api.TryGetWithParam0(mat, ".ctor", 1, "UnityEngine.Shader");
+            matSetTex = api.TryGetWithParam0(mat, "SetTexture", 2, "System.String");
+            matSetColor = api.TryGetWithParam0(mat, "SetColor", 2, "System.String");
+        }
+        goClass = go;
+        tfClass = tf;
+        goCtorName = api.TryGetWithParam0(go, ".ctor", 1, "System.String");
+        goAddComp = api.TryGetWithParam0(go, "AddComponent", 1, "System.Type");
+        vec3Class = api.Class("UnityEngine", "Vector3");
+        vec2Class = api.Class("UnityEngine", "Vector2");
+        bwClass = api.Class("UnityEngine", "BoneWeight");
+        mat4Class = api.Class("UnityEngine", "Matrix4x4");
+        int32Class = api.Class("System", "Int32");
+        byteClass = api.Class("System", "Byte");
+        if (auto mesh = api.Class("UnityEngine", "Mesh")) {
+            meshClass = mesh;
+            meshCtor = api.TryGet(mesh, ".ctor", 0);
+            meshSetVerts = api.TryGet(mesh, "set_vertices", 1);
+            meshSetNormals = api.TryGet(mesh, "set_normals", 1);
+            meshSetUv = api.TryGet(mesh, "set_uv", 1);
+            meshSetBoneWeights = api.TryGet(mesh, "set_boneWeights", 1);
+            meshSetBindposes = api.TryGet(mesh, "set_bindposes", 1);
+            meshSetSubMeshCount = api.TryGet(mesh, "set_subMeshCount", 1);
+            meshSetTriangles = api.TryGetWithParam0(mesh, "SetTriangles", 2, "System.Int32[]");
+            meshRecalcBounds = api.TryGet(mesh, "RecalculateBounds", 0);
+        }
+        if (auto tex = api.Class("UnityEngine", "Texture2D")) {
+            tex2dClass = tex;
+            // Explicitly match .ctor(Int32, Int32, TextureFormat, Boolean) so we NEVER hit GraphicsFormat/DefaultFormat overload!
+            if (api.il2cpp_class_get_methods && api.il2cpp_method_get_name && api.il2cpp_method_get_param_count &&
+                api.il2cpp_method_get_param && api.il2cpp_type_get_name) {
+                void* iter = nullptr;
+                while (Method meth = api.il2cpp_class_get_methods(tex, &iter)) {
+                    const char* mn = api.il2cpp_method_get_name(meth);
+                    if (!mn || std::string(mn) != ".ctor") continue;
+                    uint32_t pc = api.il2cpp_method_get_param_count(meth);
+                    if (pc == 2) {
+                        Obj p0 = api.il2cpp_method_get_param(meth, 0);
+                        Obj p1 = api.il2cpp_method_get_param(meth, 1);
+                        const char* t0 = p0 ? api.il2cpp_type_get_name(p0) : "";
+                        const char* t1 = p1 ? api.il2cpp_type_get_name(p1) : "";
+                        if (std::string(t0) == "System.Int32" && std::string(t1) == "System.Int32") tex2dCtor2 = meth;
+                    } else if (pc == 4) {
+                        Obj p2 = api.il2cpp_method_get_param(meth, 2);
+                        Obj p3 = api.il2cpp_method_get_param(meth, 3);
+                        const char* t2 = p2 ? api.il2cpp_type_get_name(p2) : "";
+                        const char* t3 = p3 ? api.il2cpp_type_get_name(p3) : "";
+                        if (std::string(t2) == "UnityEngine.TextureFormat" && std::string(t3) == "System.Boolean") {
+                            tex2dCtor = meth;
+                        }
+                    }
+                }
+            }
+            tex2dLoadRaw = api.TryGetWithParam0(tex, "LoadRawTextureData", 1, "System.Byte[]");
+            tex2dApply = api.TryGet(tex, "Apply", 0);
+        }
+        if (auto shd = api.Class("UnityEngine", "Shader")) {
+            shaderFind = api.TryGetWithParam0(shd, "Find", 1, "System.String");
+        }
+        if (auto smr = api.Class("UnityEngine", "SkinnedMeshRenderer")) {
+            smrSetSharedMesh = api.TryGet(smr, "set_sharedMesh", 1);
+            smrSetBones = api.TryGet(smr, "set_bones", 1);
+            smrSetRootBone = api.TryGet(smr, "set_rootBone", 1);
+        }
+        if (auto ren = api.Class("UnityEngine", "Renderer")) {
+            renSetSharedMats = api.TryGet(ren, "set_sharedMaterials", 1);
         }
         goType = api.il2cpp_type_get_object(api.il2cpp_class_get_type(go));
         compType = api.il2cpp_type_get_object(api.il2cpp_class_get_type(comp));
@@ -462,9 +545,18 @@ std::vector<Actor> actors;
 int selectedActorId = 0;
 std::string selectedActorName;
 
+struct SpringBoneState {
+    bool init = false;
+    Vec prevParentPos{};
+    Vec prevParentVel{};
+    Vec disp{};
+    Vec vel{};
+};
+
 std::vector<BoneNode> scannedBones;
 std::unordered_map<std::string, size_t> boneByPath;
 std::unordered_map<std::string, size_t> boneByNameLower;
+std::unordered_map<std::string, SpringBoneState> springStates;
 GflBones::Settings boneSettings;
 
 std::vector<GflAnim::Clip> clips;
@@ -478,6 +570,28 @@ float playbackDuration = 0.f;
 float rangeStart = 0.f;
 float rangeEnd = 0.f;
 bool rangeLoop = false;
+
+// Master (Controlled / Ryu MMD) independent skeleton & playback state
+std::vector<BoneNode> masterBones;
+std::unordered_map<std::string, size_t> masterBoneByPath;
+std::unordered_map<std::string, size_t> masterBoneByNameLower;
+std::string masterMotion = "none";
+bool masterPlaying = false;
+bool masterPaused = false;
+bool masterLoop = true;
+bool syncAnimations = true;
+float masterSpeed = 1.0f;
+float masterTime = 0.f;
+float masterDuration = 0.f;
+float masterRangeStart = 0.f;
+float masterRangeEnd = 0.f;
+bool masterRangeLoop = false;
+
+// Shared playback anchor (references Master Ryu when spawned, or camera front otherwise)
+bool playAnchorActive = false;
+Vec playAnchorPos{};
+Quat playAnchorRot{0.f, 0.f, 0.f, 1.f};
+GflBones::Settings masterBoneSettings;
 
 GflPresets::Library presetLib;
 std::string selectedPairId;
@@ -497,6 +611,8 @@ struct AddressableEntry {
 };
 std::map<std::string, AddressableEntry> addressableLocations; // canonicalId -> best IResourceLocation
 std::set<std::string> tableModelIds; // Exact character model IDs from ModelConfigData.bytes
+std::map<std::string, uint32_t> tableModelConfigIds; // modelName -> numeric ModelConfigId (PartsTypeId = id + 1000000)
+std::map<uint32_t, std::vector<uint32_t>> tablePartsTypeGroups; // PartsTypeId -> list of PartsGroupIds (from PartsTypeListData.bytes)
 struct GameResApi {
     bool discovered = false;
     Obj resSysClass = nullptr;
@@ -523,6 +639,9 @@ std::string spawnedIdentity;
 int spawnCheckCountdown = 0;
 std::string spawnStatus = "尚未生成角色";
 std::string importTargetId;
+Handle masterGo, masterAnim;
+std::vector<Handle> masterKeepObjs;
+std::string masterStatus = "未生成主控角色 (Ryu MMD)";
 
 // Freecam state
 GflFreeCamera::View freeCamView;
@@ -688,6 +807,7 @@ void ScanBonesForSelected() {
     scannedBones.clear();
     boneByPath.clear();
     boneByNameLower.clear();
+    springStates.clear();
 
     Obj anim = FindSelectedAnimator();
     if (!anim) {
@@ -788,7 +908,8 @@ void ScanActors() {
                 apath.find("/Canvas/") != std::string::npos ||
                 apath.find("CameraAnim") != std::string::npos ||
                 aname.starts_with("Btn_") ||
-                aname.find("Visual_Mesh") != std::string::npos) continue;
+                aname.find("Visual_Mesh") != std::string::npos ||
+                GflRoster::IsNonCharacterModel(aname)) continue;
             actors.push_back({aid, Handle(a), aname, apath, hasSmr, false});
             rosterWhitelist.RegisterDiscovered(aname);
         }
@@ -835,9 +956,8 @@ void ScanActors() {
 }
 
 // Export live GFL2 skeleton reference JSON for GFL2.AnimationImport.exe
-bool ExportSkeletonReference(const fs::path& outPath) {
-    Obj anim = FindSelectedAnimator();
-    if (!anim) return false;
+bool ExportSkeletonReferenceFor(Obj anim, const std::string& charName, const fs::path& outPath) {
+    if (!Alive(anim)) return false;
     Obj root = api.Call(m.transform, anim);
     Vec rootPos = api.Value<Vec>(m.position, root);
     Quat rootRot = api.Value<Quat>(m.rotation, root);
@@ -902,7 +1022,7 @@ bool ExportSkeletonReference(const fs::path& outPath) {
     nlohmann::json ref{
         {"format", "gfl2-skeleton-reference"},
         {"version", 1},
-        {"character", selectedActorName},
+        {"character", charName},
         {"root_world_pos", {rootPos.x, rootPos.y, rootPos.z}},
         {"root_world_rot", {rootRot.x, rootRot.y, rootRot.z, rootRot.w}},
         {"bones", std::move(boneArr)},
@@ -914,29 +1034,43 @@ bool ExportSkeletonReference(const fs::path& outPath) {
     return bool(out);
 }
 
-void StartAsyncVmdFbxImport(const std::string& sourceUtf8) {
+bool SpawnRyuMaster(bool selectAsTarget);
+
+void StartAsyncVmdFbxImport(const std::string& sourceUtf8, bool forMaster = false) {
     if (importInProgress.exchange(true)) return;
-    fs::path refPath = DataDir() / L"skeleton_ref.json";
-    if (!ExportSkeletonReference(refPath)) {
+    Obj targetAnim = nullptr;
+    std::string targetChar;
+    if (forMaster) {
+        if (!Alive(masterAnim.Get())) SpawnRyuMaster(false);
+        targetAnim = masterAnim.Get();
+        targetChar = "Ryu";
+    } else {
+        targetAnim = FindSelectedAnimator();
+        targetChar = selectedActorName;
+    }
+
+    fs::path refPath = DataDir() / (forMaster ? L"skeleton_ref_master.json" : L"skeleton_ref.json");
+    if (!ExportSkeletonReferenceFor(targetAnim, targetChar, refPath)) {
         importInProgress = false;
-        statusMessage = "無法匯出角色骨架，請先掃描並選擇角色";
+        statusMessage = forMaster ? "無法匯出主控 (Ryu) 骨架，請先生成主控角色" : "無法匯出角色骨架，請先掃描並選擇角色";
         return;
     }
 
-    statusMessage = "正在轉換 VMD / FBX 動畫…";
-    std::thread([sourceUtf8, refPath]() {
+    statusMessage = forMaster ? "正在轉換主控 VMD / FBX 動畫…" : "正在轉換配角 VMD / FBX 動畫…";
+    std::thread([sourceUtf8, refPath, forMaster]() {
         try {
             int wlen = MultiByteToWideChar(CP_UTF8, 0, sourceUtf8.c_str(), int(sourceUtf8.size()), nullptr, 0);
             std::wstring srcW(wlen, L'\0');
             MultiByteToWideChar(CP_UTF8, 0, sourceUtf8.c_str(), int(sourceUtf8.size()), srcW.data(), wlen);
             fs::path srcPath(srcW);
-            std::string clipId = "clip_" + std::to_string(GetTickCount64());
+            std::string clipId = (forMaster ? "mclip_" : "clip_") + std::to_string(GetTickCount64());
             fs::path outPath = ClipsDir() / (std::wstring(clipId.begin(), clipId.end()) + L".json");
             fs::path exePath = home / L"GFL2.AnimationImport.exe";
 
             std::wstring cmd = L"\"" + exePath.wstring() + L"\" --source \"" + srcPath.wstring() +
                                L"\" --reference \"" + refPath.wstring() + L"\" --output \"" + outPath.wstring() +
-                               L"\" --id \"" + std::wstring(clipId.begin(), clipId.end()) + L"\"";
+                               L"\" --id \"" + std::wstring(clipId.begin(), clipId.end()) +
+                               L"\" --actor " + (forMaster ? L"0" : L"1");
 
             STARTUPINFOW si{sizeof(si)};
             si.dwFlags = STARTF_USESHOWWINDOW;
@@ -954,7 +1088,8 @@ void StartAsyncVmdFbxImport(const std::string& sourceUtf8) {
 
             std::lock_guard<std::mutex> lock(uiMutex);
             auto outUtf8 = outPath.u8string();
-            pendingCommands.push_back({GflPanel::Action::ImportAnimJson, 1, 0.f, std::string(outUtf8.begin(), outUtf8.end())});
+            pendingCommands.push_back({forMaster ? GflPanel::Action::ImportMasterAnimJson : GflPanel::Action::ImportAnimJson,
+                                       1, 0.f, std::string(outUtf8.begin(), outUtf8.end())});
         } catch (const std::exception& ex) {
             Log(std::string("Import error: ") + ex.what());
             std::lock_guard<std::mutex> lock(uiMutex);
@@ -1212,6 +1347,24 @@ void ApplyPoseAndBones(float dt) {
 
     // 2. Apply active animation (built-in or imported VMD/FBX/JSON clip)
     if (playing) {
+        // Keep the playing character locked to the camera-front playAnchor (prevents Dorm/Lobby Timeline from yanking her away!)
+        if (playAnchorActive) {
+            Obj rootTf = api.Call(m.transform, anim);
+            if (Alive(rootTf)) {
+                void* pArgs[]{&playAnchorPos};
+                void* rArgs[]{&playAnchorRot};
+                api.Call(m.setPosition, rootTf, pArgs);
+                api.Call(m.setRotation, rootTf, rArgs);
+                if (!scannedBones.empty() && scannedBones[0].key == "@root") {
+                    scannedBones[0].basePos = api.Value<Vec>(m.localPos, rootTf);
+                    scannedBones[0].baseRot = api.Value<Quat>(m.localRot, rootTf);
+                    scannedBones[0].lastPos = scannedBones[0].basePos;
+                    scannedBones[0].lastRot = scannedBones[0].baseRot;
+                    scannedBones[0].wrotePos = true;
+                    scannedBones[0].wroteRot = true;
+                }
+            }
+        }
         if (selectedMotion == "builtin:raise_left") {
             ApplyBuiltInRaisePose(anim, 0);
         } else if (selectedMotion == "builtin:raise_right") {
@@ -1261,6 +1414,106 @@ void ApplyPoseAndBones(float dt) {
                 }
             }
         }
+    } else {
+        springStates.clear();
+    }
+
+    // 2.5 Native secondary spring-bone physics for Chest/Breasts & Hair/Bangs/Skirt chains during playback!
+    if (playing && m.parent) {
+        float sdt = std::clamp(dt, 0.001f, 0.033f);
+        for (auto& b : scannedBones) {
+            if (b.wroteRot || b.key == "@root") continue;
+            std::string low = GflRoster::Lower(b.name);
+            int kind = 0; // 1 = breast, 2 = hair/skirt/cloth, 3 = bangs (subtle)
+            if (low == "chest_l" || low == "chest_r" ||
+                low.find("breast") != std::string::npos || low.find("boob") != std::string::npos) {
+                kind = 1;
+            } else if (low.starts_with("bangs_") || low.starts_with("skirt_")) {
+                kind = 3;
+            } else if (low.starts_with("hair_") ||
+                       low.starts_with("ribbon") || low.starts_with("tape_") || low.starts_with("earring") ||
+                       low.find("piaodai") != std::string::npos || low.find("ponytail") != std::string::npos) {
+                kind = 2;
+            }
+            if (kind == 0) continue;
+
+            Obj tf = b.transform.Get();
+            if (!Alive(tf)) continue;
+            Obj par = api.Call(m.parent, tf);
+            if (!Alive(par)) continue;
+
+            Vec pPos = api.Value<Vec>(m.position, par);
+            Quat pRot = api.Value<Quat>(m.rotation, par);
+            if (!Finite(pPos) || !Valid(pRot)) continue;
+
+            auto& st = springStates[b.key];
+            if (!st.init) {
+                st.init = true;
+                st.prevParentPos = pPos;
+                st.prevParentVel = {};
+                st.disp = {};
+                st.vel = {};
+                continue;
+            }
+
+            Vec dp = pPos - st.prevParentPos;
+            float dpLen = std::sqrt(Dot(dp, dp));
+            Vec pVel = (dpLen > 0.35f) ? Vec{} : (dp * (1.f / sdt));
+            Vec pAcc = (dpLen > 0.35f) ? Vec{} : ((pVel - st.prevParentVel) * (1.f / sdt));
+            float accLen = std::sqrt(Dot(pAcc, pAcc));
+            if (accLen > 30.f) pAcc = pAcc * (30.f / accLen);
+            st.prevParentPos = pPos;
+            st.prevParentVel = pVel;
+
+            // Slight natural L/R asymmetry on breasts; stronger, softer bounce on breasts; smoother flow on hair
+            float k = (kind == 1) ? ((low == "chest_l") ? 132.f : 142.f) : (kind == 3 ? 110.f : 58.f);
+            float damp = (kind == 1) ? 5.2f : (kind == 3 ? 9.5f : 6.2f);
+            float inertia = (kind == 1) ? 1.45f : (kind == 3 ? 0.35f : 0.65f);
+            float grav = (kind == 1) ? 0.14f : (kind == 3 ? 0.04f : 0.16f);
+
+            Vec worldForce = pAcc * (-inertia) + Vec{0.f, -9.8f * grav, 0.f};
+            Quat invPRot{-pRot.x, -pRot.y, -pRot.z, pRot.w};
+            Vec localForce = Rotate(invPRot, worldForce);
+
+            Vec springAcc = localForce - st.disp * k - st.vel * damp;
+            st.vel = st.vel + springAcc * sdt;
+            st.disp = st.disp + st.vel * sdt;
+            float dLen = std::sqrt(Dot(st.disp, st.disp));
+            float maxD = (kind == 1) ? 0.14f : (kind == 3 ? 0.06f : 0.16f);
+            if (dLen > maxD) st.disp = st.disp * (maxD / dLen);
+
+            if (kind == 1) {
+                float pitchDeg = std::clamp(st.disp.y * 200.f + st.disp.z * 50.f, -20.f, 20.f);
+                float rollDeg = std::clamp(-st.disp.x * 140.f, -12.f, 12.f);
+                Quat finalRot = Unit(b.baseRot * EulerDegrees(pitchDeg, 0.f, rollDeg));
+                void* rArgs[]{&finalRot};
+                api.Call(m.setLocalRot, tf, rArgs);
+                b.lastRot = finalRot;
+                b.wroteRot = true;
+
+                // Keep breast translation very subtle (<= 3mm) so tight outfits never clip!
+                Vec posOff{
+                    std::clamp(st.disp.x * 0.03f, -0.0025f, 0.0025f),
+                    std::clamp(st.disp.y * 0.04f, -0.0035f, 0.0035f),
+                    std::clamp(st.disp.z * 0.02f, -0.0020f, 0.0020f)
+                };
+                Vec finalPos = b.basePos + posOff;
+                void* pArgs[]{&finalPos};
+                api.Call(m.setLocalPos, tf, pArgs);
+                b.lastPos = finalPos;
+                b.wrotePos = true;
+            } else {
+                float lim = (kind == 3) ? 8.f : 16.f;
+                float gain = (kind == 3) ? 55.f : 75.f;
+                float pitchDeg = std::clamp(st.disp.z * gain + st.disp.y * (gain * 0.55f), -lim, lim);
+                float rollDeg = std::clamp(-st.disp.x * gain, -lim, lim);
+                Quat finalRot = Unit(b.baseRot * EulerDegrees(pitchDeg, 0.f, rollDeg));
+                void* rArgs[]{&finalRot};
+                api.Call(m.setLocalRot, tf, rArgs);
+                b.lastRot = finalRot;
+                b.wroteRot = true;
+            }
+        }
     }
 
     // 3. Apply per-bone 9-DOF user adjustments (pos cm -> m, rot Euler deg, scale)
@@ -1271,21 +1524,43 @@ void ApplyPoseAndBones(float dt) {
         Obj tf = b.transform.Get();
         if (!Alive(tf)) continue;
 
-        if (vals[0] != 0.f || vals[1] != 0.f || vals[2] != 0.f) {
-            Vec cur = b.wrotePos ? b.lastPos : b.basePos;
-            Vec next = cur + Vec{vals[0] * 0.01f, vals[1] * 0.01f, vals[2] * 0.01f};
-            void* args[]{&next};
-            api.Call(m.setLocalPos, tf, args);
-            b.lastPos = next;
-            b.wrotePos = true;
-        }
-        if (vals[3] != 0.f || vals[4] != 0.f || vals[5] != 0.f) {
-            Quat cur = b.wroteRot ? b.lastRot : b.baseRot;
-            Quat next = cur * EulerDegrees(vals[3], vals[4], vals[5]);
-            void* args[]{&next};
-            api.Call(m.setLocalRot, tf, args);
-            b.lastRot = next;
-            b.wroteRot = true;
+        if (key == "@root") {
+            // Apply @root position & rotation in anchor-local (character-facing) world space
+            // so moving/rotating the camera or anchor NEVER drifts Partner relative to Master!
+            Vec baseWPos = playAnchorActive ? playAnchorPos : api.Value<Vec>(m.position, tf);
+            Quat baseWRot = playAnchorActive ? playAnchorRot : api.Value<Quat>(m.rotation, tf);
+            if (vals[0] != 0.f || vals[1] != 0.f || vals[2] != 0.f) {
+                Vec localDelta{vals[0] * 0.01f, vals[1] * 0.01f, vals[2] * 0.01f};
+                Vec nextW = baseWPos + Rotate(baseWRot, localDelta);
+                void* args[]{&nextW};
+                api.Call(m.setPosition, tf, args);
+                b.lastPos = api.Value<Vec>(m.localPos, tf);
+                b.wrotePos = true;
+            }
+            if (vals[3] != 0.f || vals[4] != 0.f || vals[5] != 0.f) {
+                Quat nextW = Unit(baseWRot * EulerDegrees(vals[3], vals[4], vals[5]));
+                void* args[]{&nextW};
+                api.Call(m.setRotation, tf, args);
+                b.lastRot = api.Value<Quat>(m.localRot, tf);
+                b.wroteRot = true;
+            }
+        } else {
+            if (vals[0] != 0.f || vals[1] != 0.f || vals[2] != 0.f) {
+                Vec cur = b.wrotePos ? b.lastPos : b.basePos;
+                Vec next = cur + Vec{vals[0] * 0.01f, vals[1] * 0.01f, vals[2] * 0.01f};
+                void* args[]{&next};
+                api.Call(m.setLocalPos, tf, args);
+                b.lastPos = next;
+                b.wrotePos = true;
+            }
+            if (vals[3] != 0.f || vals[4] != 0.f || vals[5] != 0.f) {
+                Quat cur = b.wroteRot ? b.lastRot : b.baseRot;
+                Quat next = cur * EulerDegrees(vals[3], vals[4], vals[5]);
+                void* args[]{&next};
+                api.Call(m.setLocalRot, tf, args);
+                b.lastRot = next;
+                b.wroteRot = true;
+            }
         }
         if (m.setLocalScale && (vals[6] != 1.f || vals[7] != 1.f || vals[8] != 1.f)) {
             Vec cur = b.wroteScale ? b.lastScale : b.baseScale;
@@ -1298,16 +1573,231 @@ void ApplyPoseAndBones(float dt) {
     }
 }
 
+void ScanMasterBones() {
+    masterBones.clear();
+    masterBoneByPath.clear();
+    masterBoneByNameLower.clear();
+    Obj anim = masterAnim.Get();
+    if (!Alive(anim)) return;
+    Obj root = api.Call(m.transform, anim);
+    if (!Alive(root)) return;
+    std::vector<std::pair<Obj, std::string>> nodes;
+    GatherTransforms(root, "", nodes);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        Obj tf = nodes[i].first;
+        if (!Alive(tf)) continue;
+        bool isRoot = (i == 0);
+        std::string name = isRoot ? "@root" : api.String(api.Call(m.name, tf));
+        std::string key = isRoot ? "@root" : nodes[i].second;
+        BoneNode node;
+        node.key = key;
+        node.name = name;
+        node.group = GflBones::Group(name);
+        node.transform = Handle(tf);
+        node.basePos = node.lastPos = api.Value<Vec>(m.localPos, tf);
+        node.baseRot = node.lastRot = api.Value<Quat>(m.localRot, tf);
+        if (m.localScale) node.baseScale = node.lastScale = api.Value<Vec>(m.localScale, tf);
+        size_t idx = masterBones.size();
+        masterBoneByPath[key] = idx;
+        if (!isRoot) {
+            std::string low = Normalize(name);
+            if (!low.empty() && !masterBoneByNameLower.contains(low)) masterBoneByNameLower[low] = idx;
+            if (!masterBoneByNameLower.contains(name)) masterBoneByNameLower[name] = idx;
+        }
+        masterBones.push_back(std::move(node));
+    }
+    Log("ScanMasterBones: " + std::to_string(masterBones.size()) + " bones for Ryu");
+}
+
+void ApplyMasterPose(float dt) {
+    Obj anim = masterAnim.Get();
+    if (!Alive(anim) || masterBones.empty()) return;
+    // Avoid double-writing if the user currently selected Ryu in the main actor dropdown AND is playing via partner channel
+    if (api.Value<int>(m.id, anim) == selectedActorId && playing) return;
+
+    for (auto& b : masterBones) {
+        Obj tf = b.transform.Get();
+        if (!Alive(tf)) return;
+        if (b.wrotePos) {
+            Vec cur = api.Value<Vec>(m.localPos, tf);
+            if (Finite(cur) && SameVec(cur, b.lastPos)) {
+                void* args[]{&b.basePos};
+                api.Call(m.setLocalPos, tf, args);
+            } else if (Finite(cur)) {
+                b.basePos = cur;
+            }
+            b.wrotePos = false;
+        } else {
+            b.basePos = api.Value<Vec>(m.localPos, tf);
+        }
+        if (b.wroteRot) {
+            Quat cur = api.Value<Quat>(m.localRot, tf);
+            if (Valid(cur) && Same(cur, b.lastRot)) {
+                void* args[]{&b.baseRot};
+                api.Call(m.setLocalRot, tf, args);
+            } else if (Valid(cur)) {
+                b.baseRot = cur;
+            }
+            b.wroteRot = false;
+        } else {
+            b.baseRot = api.Value<Quat>(m.localRot, tf);
+        }
+        if (m.localScale && m.setLocalScale) {
+            if (b.wroteScale) {
+                Vec cur = api.Value<Vec>(m.localScale, tf);
+                if (Finite(cur) && SameVec(cur, b.lastScale)) {
+                    void* args[]{&b.baseScale};
+                    api.Call(m.setLocalScale, tf, args);
+                } else if (Finite(cur)) {
+                    b.baseScale = cur;
+                }
+                b.wroteScale = false;
+            } else {
+                b.baseScale = api.Value<Vec>(m.localScale, tf);
+            }
+        }
+    }
+
+    if (masterPlaying && !masterMotion.empty() && masterMotion != "none") {
+        if (const auto* clip = FindClip(masterMotion)) {
+            // Lock Master (Ryu) to the EXACT same shared anchor origin as Partner!
+            if (playAnchorActive) {
+                Obj mRootTf = api.Call(m.transform, anim);
+                if (Alive(mRootTf)) {
+                    void* pArgs[]{&playAnchorPos};
+                    void* rArgs[]{&playAnchorRot};
+                    api.Call(m.setPosition, mRootTf, pArgs);
+                    api.Call(m.setRotation, mRootTf, rArgs);
+                    if (!masterBones.empty() && masterBones[0].key == "@root") {
+                        masterBones[0].basePos = api.Value<Vec>(m.localPos, mRootTf);
+                        masterBones[0].baseRot = api.Value<Quat>(m.localRot, mRootTf);
+                        masterBones[0].lastPos = masterBones[0].basePos;
+                        masterBones[0].lastRot = masterBones[0].baseRot;
+                        masterBones[0].wrotePos = true;
+                        masterBones[0].wroteRot = true;
+                    }
+                }
+            }
+
+            masterDuration = clip->duration;
+            float lo = masterRangeLoop ? std::clamp(masterRangeStart, 0.f, clip->duration) : 0.f;
+            float hi = masterRangeLoop ? std::clamp(masterRangeEnd > lo + 0.1f ? masterRangeEnd : clip->duration, lo + 0.1f, clip->duration) : clip->duration;
+            if (!masterPaused) {
+                masterTime += dt * masterSpeed;
+                if (masterTime > hi) {
+                    if (masterLoop || masterRangeLoop) masterTime = lo + std::fmod(masterTime - lo, std::max(0.05f, hi - lo));
+                    else { masterTime = hi; masterPaused = true; }
+                }
+            }
+            masterTime = std::clamp(masterTime, lo, hi);
+
+            for (const auto& track : clip->tracks) {
+                BoneNode* node = nullptr;
+                if (!track.bonePath.empty()) {
+                    auto it = masterBoneByPath.find(track.bonePath);
+                    if (it != masterBoneByPath.end()) node = &masterBones[it->second];
+                }
+                if (!node) {
+                    auto it = masterBoneByNameLower.find(track.bone);
+                    if (it == masterBoneByNameLower.end()) it = masterBoneByNameLower.find(Normalize(track.bone));
+                    if (it != masterBoneByNameLower.end()) node = &masterBones[it->second];
+                }
+                if (!node) continue;
+                Obj tf = node->transform.Get();
+                if (!Alive(tf)) continue;
+
+                Quat r = track.SampleRotation(masterTime);
+                if (Valid(r)) {
+                    Quat finalR = clip->absolute ? r : Unit(node->baseRot * r);
+                    void* args[]{&finalR};
+                    api.Call(m.setLocalRot, tf, args);
+                    node->lastRot = finalR;
+                    node->wroteRot = true;
+                }
+                if (auto p = track.SamplePosition(masterTime); p && Finite(*p)) {
+                    // Guard: never apply Pelvis translation to child bone 下半身/腰 (prevents stretched waist on legacy clips!)
+                    if (track.bone != "下半身" && track.bone != "腰") {
+                        Vec finalP = clip->absolute ? *p : (node->basePos + *p);
+                        void* args[]{&finalP};
+                        api.Call(m.setLocalPos, tf, args);
+                        node->lastPos = finalP;
+                        node->wrotePos = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Apply per-bone 9-DOF user adjustments for Master (Ryu)
+    for (const auto& [key, vals] : masterBoneSettings.offsets) {
+        auto it = masterBoneByPath.find(key);
+        if (it == masterBoneByPath.end()) continue;
+        auto& b = masterBones[it->second];
+        Obj tf = b.transform.Get();
+        if (!Alive(tf)) continue;
+
+        if (key == "@root") {
+            Vec baseWPos = playAnchorActive ? playAnchorPos : api.Value<Vec>(m.position, tf);
+            Quat baseWRot = playAnchorActive ? playAnchorRot : api.Value<Quat>(m.rotation, tf);
+            if (vals[0] != 0.f || vals[1] != 0.f || vals[2] != 0.f) {
+                Vec localDelta{vals[0] * 0.01f, vals[1] * 0.01f, vals[2] * 0.01f};
+                Vec nextW = baseWPos + Rotate(baseWRot, localDelta);
+                void* args[]{&nextW};
+                api.Call(m.setPosition, tf, args);
+                b.lastPos = api.Value<Vec>(m.localPos, tf);
+                b.wrotePos = true;
+            }
+            if (vals[3] != 0.f || vals[4] != 0.f || vals[5] != 0.f) {
+                Quat nextW = Unit(baseWRot * EulerDegrees(vals[3], vals[4], vals[5]));
+                void* args[]{&nextW};
+                api.Call(m.setRotation, tf, args);
+                b.lastRot = api.Value<Quat>(m.localRot, tf);
+                b.wroteRot = true;
+            }
+        } else {
+            if (vals[0] != 0.f || vals[1] != 0.f || vals[2] != 0.f) {
+                Vec cur = b.wrotePos ? b.lastPos : b.basePos;
+                Vec next = cur + Vec{vals[0] * 0.01f, vals[1] * 0.01f, vals[2] * 0.01f};
+                void* args[]{&next};
+                api.Call(m.setLocalPos, tf, args);
+                b.lastPos = next;
+                b.wrotePos = true;
+            }
+            if (vals[3] != 0.f || vals[4] != 0.f || vals[5] != 0.f) {
+                Quat cur = b.wroteRot ? b.lastRot : b.baseRot;
+                Quat next = cur * EulerDegrees(vals[3], vals[4], vals[5]);
+                void* args[]{&next};
+                api.Call(m.setLocalRot, tf, args);
+                b.lastRot = next;
+                b.wroteRot = true;
+            }
+        }
+        if (m.setLocalScale && (vals[6] != 1.f || vals[7] != 1.f || vals[8] != 1.f)) {
+            Vec cur = b.wroteScale ? b.lastScale : b.baseScale;
+            Vec next{cur.x * vals[6], cur.y * vals[7], cur.z * vals[8]};
+            void* args[]{&next};
+            api.Call(m.setLocalScale, tf, args);
+            b.lastScale = next;
+            b.wroteScale = true;
+        }
+    }
+}
+
+void AcquirePlayAnchor(bool forceCameraFront = false);
+
 GflPresets::Calibration CaptureCurrentCalibration() {
     GflPresets::Calibration c;
     c.target = selectedActorName;
     c.animation = selectedMotion;
+    c.masterAnimation = masterMotion;
     c.loop = loopEnabled;
+    c.masterLoop = masterLoop;
     c.speed = playbackSpeed;
     c.rangeStart = rangeStart;
     c.rangeEnd = rangeEnd;
     c.rangeLoop = rangeLoop;
     c.bones = boneSettings;
+    c.masterBones = masterBoneSettings;
     return c;
 }
 
@@ -1319,11 +1809,26 @@ void ApplyCalibration(const GflPresets::Calibration& cal, bool startPlaying) {
     rangeEnd = cal.rangeEnd;
     rangeLoop = cal.rangeLoop;
     boneSettings = cal.bones;
+    masterBoneSettings = cal.masterBones;
     playbackTime = cal.rangeLoop ? cal.rangeStart : 0.f;
     if (const auto* clip = FindClip(selectedMotion)) playbackDuration = clip->duration;
     else playbackDuration = 0.f;
     playing = startPlaying;
     paused = false;
+    if (!cal.masterAnimation.empty() && cal.masterAnimation != "none") {
+        masterMotion = cal.masterAnimation;
+        masterLoop = cal.masterLoop;
+        masterTime = 0.f;
+        if (const auto* mclip = FindClip(masterMotion)) masterDuration = mclip->duration;
+        else masterDuration = 0.f;
+        if (startPlaying) {
+            if (!Alive(masterAnim.Get())) SpawnRyuMaster(false);
+            if (masterBones.empty() && Alive(masterAnim.Get())) ScanMasterBones();
+            masterPlaying = true;
+            masterPaused = false;
+        }
+    }
+    if (startPlaying) AcquirePlayAnchor(false);
 }
 
 void SaveWhitelistToDisk() {
@@ -1492,6 +1997,7 @@ void ScanAddressablesCatalog() {
 
 void ScanModelConfigTable() {
     tableModelIds.clear();
+    tableModelConfigIds.clear();
     wchar_t exeBuf[MAX_PATH]{};
     if (!GetModuleFileNameW(nullptr, exeBuf, MAX_PATH)) return;
     fs::path tablePath = fs::path(exeBuf).parent_path() /
@@ -1502,6 +2008,57 @@ void ScanModelConfigTable() {
         return;
     }
     std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    // 1. Parse protobuf records (header: uint32 hdrLen + index; body: repeated length-delimited records with f1=id, f2=name)
+    //    This gives exact ModelConfigId -> PartsTypeId (= ModelConfigId + 1,000,000) for all 38+ modular ReplaceableModel skins!
+    if (data.size() > 8) {
+        auto readVarint = [&](size_t& p, size_t end) -> uint64_t {
+            uint64_t val = 0;
+            int sh = 0;
+            while (p < end && sh < 64) {
+                uint8_t b = static_cast<uint8_t>(data[p++]);
+                val |= uint64_t(b & 0x7F) << sh;
+                if ((b & 0x80) == 0) break;
+                sh += 7;
+            }
+            return val;
+        };
+        uint32_t hdrLen = 0;
+        std::memcpy(&hdrLen, data.data(), 4);
+        size_t p = 4 + size_t(hdrLen);
+        while (p < data.size()) {
+            uint64_t tag = readVarint(p, data.size());
+            if ((tag & 7) != 2) break;
+            uint64_t len = readVarint(p, data.size());
+            size_t end = std::min(data.size(), p + size_t(len));
+            size_t sp = p;
+            uint32_t recId = 0;
+            std::string recName;
+            while (sp < end) {
+                uint64_t st = readVarint(sp, end);
+                uint32_t fn = uint32_t(st >> 3);
+                uint32_t wt = uint32_t(st & 7);
+                if (wt == 0) {
+                    uint64_t v = readVarint(sp, end);
+                    if (fn == 1) recId = uint32_t(v);
+                } else if (wt == 2) {
+                    uint64_t sl = readVarint(sp, end);
+                    if (fn == 2 && sp + size_t(sl) <= end) {
+                        recName.assign(data.data() + sp, size_t(sl));
+                    }
+                    sp = std::min(end, sp + size_t(sl));
+                } else if (wt == 5) { sp = std::min(end, sp + 4); }
+                else if (wt == 1) { sp = std::min(end, sp + 8); }
+                else break;
+            }
+            if (recId > 0 && !recName.empty()) {
+                tableModelConfigIds[recName] = recId;
+            }
+            p = end;
+        }
+    }
+
+    // 2. Register playable character model IDs
     std::string tok;
     auto flush = [&]() {
         if (tok.size() >= 6 && tok.size() <= 40) {
@@ -1528,7 +2085,60 @@ void ScanModelConfigTable() {
         else flush();
     }
     flush();
-    Log("ScanModelConfigTable: found " + std::to_string(tableModelIds.size()) + " character model IDs");
+    Log("ScanModelConfigTable: found " + std::to_string(tableModelIds.size()) +
+        " character model IDs (" + std::to_string(tableModelConfigIds.size()) + " numeric IDs)");
+
+    // 3. Parse PartsTypeListData.bytes: PartsTypeId -> list of PartsGroupIds (for universal ReplaceableModel equipping!)
+    tablePartsTypeGroups.clear();
+    fs::path ptPath = fs::path(exeBuf).parent_path() /
+                      L"GF2_Exilium_Data" / L"LocalCache" / L"Data" / L"Table" / L"PartsTypeListData.bytes";
+    std::ifstream ptIn(ptPath, std::ios::binary);
+    if (ptIn) {
+        std::string ptData((std::istreambuf_iterator<char>(ptIn)), std::istreambuf_iterator<char>());
+        if (ptData.size() > 8) {
+            auto rv = [&](size_t& p, size_t end) -> uint64_t {
+                uint64_t val = 0; int sh = 0;
+                while (p < end && sh < 64) {
+                    uint8_t b = static_cast<uint8_t>(ptData[p++]);
+                    val |= uint64_t(b & 0x7F) << sh;
+                    if ((b & 0x80) == 0) break;
+                    sh += 7;
+                }
+                return val;
+            };
+            uint32_t hdrLen = 0;
+            std::memcpy(&hdrLen, ptData.data(), 4);
+            size_t p = 4 + size_t(hdrLen);
+            while (p < ptData.size()) {
+                uint64_t tag = rv(p, ptData.size());
+                if ((tag & 7) != 2) break;
+                uint64_t len = rv(p, ptData.size());
+                size_t me = std::min(ptData.size(), p + size_t(len));
+                size_t mp = p;
+                uint32_t ptId = 0;
+                std::vector<uint32_t> groups;
+                while (mp < me) {
+                    uint64_t mt = rv(mp, me);
+                    uint32_t mfn = uint32_t(mt >> 3), mwt = uint32_t(mt & 7);
+                    if (mwt == 0) {
+                        uint64_t v = rv(mp, me);
+                        if (mfn == 1) ptId = uint32_t(v);
+                        else if (mfn == 2) groups.push_back(uint32_t(v));
+                    } else if (mwt == 2) {
+                        uint64_t pl = rv(mp, me);
+                        size_t pe = std::min(me, mp + size_t(pl));
+                        if (mfn == 2) {
+                            while (mp < pe) groups.push_back(uint32_t(rv(mp, pe)));
+                        }
+                        mp = pe;
+                    } else break;
+                }
+                if (ptId > 0 && !groups.empty()) tablePartsTypeGroups[ptId] = std::move(groups);
+                p = me;
+            }
+            Log("ScanPartsTypeList: parsed " + std::to_string(tablePartsTypeGroups.size()) + " modular skins");
+        }
+    }
 }
 
 void DiscoverGameResourceApi() {
@@ -1739,7 +2349,8 @@ void ScanSpawnTemplates() {
                     apath.find("/Canvas/") != std::string::npos ||
                     apath.find("CameraAnim") != std::string::npos ||
                     aname.starts_with("Btn_") ||
-                    aname.find("Visual_Mesh") != std::string::npos) continue;
+                    aname.find("Visual_Mesh") != std::string::npos ||
+                    GflRoster::IsNonCharacterModel(aname)) continue;
 
                 std::string cid = GflRoster::CanonicalId(aname);
                 if (cid.empty()) continue;
@@ -1839,27 +2450,25 @@ Obj FindActiveCamera() {
     return bestCam ? bestCam : fallbackCam;
 }
 
-bool PlaceInFrontOfCamera(Obj tf, Vec& outPos) {
-    if (!Alive(tf)) return false;
-
-    Vec camPos{}, camFwd{0.f, 0.f, 1.f};
+bool ComputeCameraFrontPos(Obj ignoreTf, Vec& outPos, Vec& outCamPos, Vec& outCamFwd) {
+    outCamPos = {};
+    outCamFwd = {0.f, 0.f, 1.f};
     bool usedFreeCam = false;
     if (freeCamEnabled) {
-        // Prioritize user's Freecam position & orientation directly!
-        camPos = freeCamView.position;
-        camFwd = Unit(Rotate(freeCamView.Rotation(), {0.f, 0.f, 1.f}));
+        outCamPos = freeCamView.position;
+        outCamFwd = Unit(Rotate(freeCamView.Rotation(), {0.f, 0.f, 1.f}));
         usedFreeCam = true;
     } else {
         Obj cam = FindActiveCamera();
         Obj camTf = Alive(cam) ? api.Call(m.transform, cam) : nullptr;
         if (!Alive(camTf)) return false;
-        camPos = api.Value<Vec>(m.position, camTf);
-        camFwd = Unit(api.Value<Vec>(m.forward, camTf));
+        outCamPos = api.Value<Vec>(m.position, camTf);
+        outCamFwd = Unit(api.Value<Vec>(m.forward, camTf));
     }
-    if (Dot(camFwd, camFwd) < 0.01f) camFwd = {0.f, 0.f, 1.f};
+    if (Dot(outCamFwd, outCamFwd) < 0.01f) outCamFwd = {0.f, 0.f, 1.f};
 
     // Place character's chest/waist (root + 0.90m Y) dead-center along the 3D camera ray at 2.1m!
-    outPos = camPos + camFwd * 2.1f - Vec{0.f, 0.90f, 0.f};
+    outPos = outCamPos + outCamFwd * 2.1f - Vec{0.f, 0.90f, 0.f};
 
     // Snap Y to nearest visible floor character (only when NOT in Freecam, and ONLY real SkinnedMesh characters)
     if (!usedFreeCam && m.find && m.animatorType && m.getCompsInChildren && m.smrType) {
@@ -1874,9 +2483,9 @@ bool PlaceInFrontOfCamera(Obj tf, Vec& outPos) {
                     Obj a = ptr[i];
                     if (!Alive(a) || !api.Value<bool>(m.active, a)) continue;
                     Obj ago = api.Call(m.gameObject, a);
-                    if (!Alive(ago) || ago == spawnedGo.Get()) continue;
+                    if (!Alive(ago) || ago == spawnedGo.Get() || ago == masterGo.Get()) continue;
                     Obj atf = api.Call(m.transform, a);
-                    if (!Alive(atf) || atf == tf) continue;
+                    if (!Alive(atf) || atf == ignoreTf) continue;
                     std::string apath = GflRoster::Lower(PathOf(atf));
                     if (apath.find("uicanvasroot") != std::string::npos ||
                         apath.find("/canvas/") != std::string::npos ||
@@ -1897,6 +2506,13 @@ bool PlaceInFrontOfCamera(Obj tf, Vec& outPos) {
             }
         } catch (...) {}
     }
+    return true;
+}
+
+bool PlaceInFrontOfCamera(Obj tf, Vec& outPos) {
+    if (!Alive(tf)) return false;
+    Vec camPos{}, camFwd{};
+    if (!ComputeCameraFrontPos(tf, outPos, camPos, camFwd)) return false;
 
     Vec flatToCam = Unit(Vec{camPos.x - outPos.x, 0.f, camPos.z - outPos.z});
     if (Dot(flatToCam, flatToCam) < 0.01f) flatToCam = {-camFwd.x, 0.f, -camFwd.z};
@@ -1908,6 +2524,43 @@ bool PlaceInFrontOfCamera(Obj tf, Vec& outPos) {
     api.Call(m.setPosition, tf, pArgs);
     api.Call(m.setRotation, tf, rArgs);
     return true;
+}
+
+void AcquirePlayAnchor(bool /*forceCameraFront*/) {
+    // Move Master (and Partner using Master's XYZ) to 2.1m in front of the current camera,
+    // using a FIXED neutral rotation (identity) so camera rotation NEVER causes Partner to drift!
+    Obj anim = FindSelectedAnimator();
+    Obj mAnim = masterAnim.Get();
+    Obj refTf = Alive(mAnim) ? api.Call(m.transform, mAnim)
+              : (Alive(anim) ? api.Call(m.transform, anim) : nullptr);
+
+    Vec p{}, camPos{}, camFwd{};
+    if (!ComputeCameraFrontPos(refTf, p, camPos, camFwd)) return;
+
+    playAnchorPos = p;
+    playAnchorRot = Quat{0.f, 0.f, 0.f, 1.f};
+    playAnchorActive = true;
+
+    if (Alive(mAnim)) {
+        Obj mTf = api.Call(m.transform, mAnim);
+        if (Alive(mTf)) {
+            void* pa[]{&playAnchorPos};
+            void* ra[]{&playAnchorRot};
+            api.Call(m.setPosition, mTf, pa);
+            api.Call(m.setRotation, mTf, ra);
+        }
+    }
+    if (Alive(anim)) {
+        Obj rootTf = api.Call(m.transform, anim);
+        if (Alive(rootTf)) {
+            void* pa[]{&playAnchorPos};
+            void* ra[]{&playAnchorRot};
+            api.Call(m.setPosition, rootTf, pa);
+            api.Call(m.setRotation, rootTf, ra);
+        }
+    }
+    Log("Locked playback anchor (XYZ only, fixed rot) at camera front pos=(" +
+        std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z) + ")");
 }
 
 void WriteSpawnDiagnostics(Obj cloneGo, Obj cloneAnim, Obj chosenCam) {
@@ -1968,6 +2621,33 @@ void WriteSpawnDiagnostics(Obj cloneGo, Obj cloneAnim, Obj chosenCam) {
                         out << " " << (clsn ? clsn : "?");
                     }
                     out << "\n";
+                }
+            }
+            if (m.getCompsInChildren && m.compType && api.il2cpp_class_get_name) {
+                bool inc = true;
+                void* ca[]{m.compType, &inc};
+                Obj carr = api.Call(m.getCompsInChildren, anim, ca);
+                if (carr) {
+                    auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
+                    auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
+                    std::map<std::string, std::pair<int, int>> allCounts; // clsName -> (total, enabled)
+                    for (size_t k = 0; k < std::min<size_t>(cn, 2048); ++k) {
+                        if (!cp[k]) continue;
+                        const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
+                        if (!clsn) continue;
+                        std::string s(clsn);
+                        if (s == "Transform" || s == "SkinnedMeshRenderer" || s == "MeshFilter" || s == "MeshRenderer") continue;
+                        auto& p = allCounts[s];
+                        p.first++;
+                        bool en = true;
+                        if (m.active) { try { en = api.Value<bool>(m.active, cp[k]); } catch (...) {} }
+                        if (en) p.second++;
+                    }
+                    if (!allCounts.empty()) {
+                        out << "  ChildComponents:";
+                        for (const auto& [k, v] : allCounts) out << " " << k << "(" << v.second << "/" << v.first << ")";
+                        out << "\n";
+                    }
                 }
             }
             if (m.getCompsInChildren && m.smrType) {
@@ -2098,11 +2778,362 @@ void RemoveSpawnedCharacter() {
             try { api.Call(m.objDestroy, nullptr, a); } catch (...) {}
         }
     }
-    actors.erase(std::remove_if(actors.begin(), actors.end(), [](const Actor& a) { return a.isSpawned; }), actors.end());
+    actors.erase(std::remove_if(actors.begin(), actors.end(), [](const Actor& a) { return a.isSpawned && a.name.find("[主控]") == std::string::npos; }), actors.end());
     spawnedGo = Handle();
     spawnedAnim = Handle();
     spawnedIdentity.clear();
     spawnStatus = "已移除生成角色";
+}
+
+void RemoveRyuMaster() {
+    Obj mAnim = masterAnim.Get();
+    if (Alive(mAnim) && api.Value<int>(m.id, mAnim) == selectedActorId) {
+        ReleaseBoneWrites();
+        playing = false;
+        activeSlot = -1;
+    }
+    Obj go = masterGo.Get();
+    if (Alive(go)) {
+        if (m.goSetActive) {
+            bool off = false;
+            void* a[]{&off};
+            try { api.Call(m.goSetActive, go, a); } catch (...) {}
+        }
+        if (m.objDestroy) {
+            void* a[]{go};
+            try { api.Call(m.objDestroy, nullptr, a); } catch (...) {}
+        }
+    }
+    actors.erase(std::remove_if(actors.begin(), actors.end(), [](const Actor& a) { return a.name.find("[主控]") != std::string::npos; }), actors.end());
+    masterGo = Handle();
+    masterAnim = Handle();
+    masterBones.clear();
+    masterBoneByPath.clear();
+    masterBoneByNameLower.clear();
+    masterPlaying = false;
+    masterPaused = false;
+    masterKeepObjs.clear();
+    masterStatus = "已移除主控角色 (Ryu MMD)";
+}
+
+fs::path FindRyuPmxPath() {
+    const std::vector<fs::path> dirs{
+        home / L"models" / L"ryu",
+        fs::path(L"G:\\Project\\GFL2-mod\\gfl2-resource\\model\\[MOD] man Ryu ~ to ~ (naked)")
+    };
+    for (const auto& dir : dirs) {
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) continue;
+        fs::path preferred = dir / L"カスタム少女.pmx";
+        if (fs::is_regular_file(preferred, ec)) return preferred;
+        for (const auto& ent : fs::directory_iterator(dir, ec)) {
+            if (!ent.is_regular_file(ec)) continue;
+            auto ext = ent.path().extension().wstring();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
+            if (ext == L".pmx") return ent.path();
+        }
+    }
+    return {};
+}
+
+bool SpawnRyuMaster(bool selectAsTarget) {
+    if (!api.il2cpp_object_new || !api.il2cpp_string_new || !m.goClass || !m.goCtorName || !m.goAddComp ||
+        !m.meshClass || !m.meshCtor || !m.meshSetVerts || !m.meshSetNormals || !m.meshSetUv ||
+        !m.meshSetBoneWeights || !m.meshSetBindposes || !m.meshSetSubMeshCount || !m.meshSetTriangles ||
+        !m.vec3Class || !m.vec2Class || !m.bwClass || !m.mat4Class || !m.int32Class ||
+        !m.smrType || !m.smrSetSharedMesh || !m.smrSetBones || !m.smrSetRootBone || !m.renSetSharedMats ||
+        !m.matClass || !m.matCtor) {
+        masterStatus = "Unity 動態建立網格 API 不完整";
+        Log("SpawnRyuMaster: missing Unity mesh builder APIs");
+        return false;
+    }
+
+    fs::path pmxPath = FindRyuPmxPath();
+    if (pmxPath.empty()) {
+        masterStatus = "找不到 Ryu PMX 模型檔（請放置於 models\\ryu\\）";
+        Log("SpawnRyuMaster: PMX file not found");
+        return false;
+    }
+
+    GflPmx::Model pmx;
+    std::string pmxErr;
+    if (!GflPmx::LoadPmxFile(pmxPath, pmx, pmxErr, 0.08f)) {
+        masterStatus = "PMX 解析失敗：" + pmxErr;
+        Log("SpawnRyuMaster: " + pmxErr);
+        return false;
+    }
+
+    RemoveRyuMaster();
+
+    try {
+        // Find opaque & alpha-blended shaders that work cleanly in GFL2 URP
+        Obj shader = nullptr;
+        Obj alphaShader = nullptr;
+        if (m.shaderFind) {
+            for (const char* sn : {"Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit",
+                                   "Universal Render Pipeline/Unlit", "Unlit/Texture", "Standard", "Sprites/Default"}) {
+                Obj s = api.il2cpp_string_new(sn);
+                if (!s) continue;
+                void* a[]{s};
+                try {
+                    Obj cand = api.Call(m.shaderFind, nullptr, a);
+                    if (Alive(cand)) { shader = cand; Log(std::string("Ryu shader: ") + sn); break; }
+                } catch (...) {}
+            }
+            for (const char* sn : {"Unlit/Transparent", "Sprites/Default", "UI/Default",
+                                   "Unlit/Transparent Cutout", "Legacy Shaders/Transparent/Diffuse"}) {
+                Obj s = api.il2cpp_string_new(sn);
+                if (!s) continue;
+                void* a[]{s};
+                try {
+                    Obj cand = api.Call(m.shaderFind, nullptr, a);
+                    if (Alive(cand)) { alphaShader = cand; Log(std::string("Ryu alphaShader: ") + sn); break; }
+                } catch (...) {}
+            }
+        }
+        // Fallback: borrow shader from an existing visible scene character
+        if (!Alive(shader) && m.find && m.animatorType && m.getCompsInChildren && m.smrType && m.rendererSharedMat && m.matShader) {
+            void* fa[]{m.animatorType};
+            Obj arr = api.Call(m.find, nullptr, fa);
+            if (arr) {
+                auto n = *reinterpret_cast<uintptr_t*>(static_cast<char*>(arr) + 24);
+                auto ptr = reinterpret_cast<Obj*>(static_cast<char*>(arr) + 32);
+                for (size_t i = 0; i < std::min<size_t>(n, 64) && !Alive(shader); ++i) {
+                    if (!Alive(ptr[i]) || !api.Value<bool>(m.active, ptr[i])) continue;
+                    bool inc = false;
+                    void* sa[]{m.smrType, &inc};
+                    Obj sarr = api.Call(m.getCompsInChildren, ptr[i], sa);
+                    if (!sarr) continue;
+                    auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
+                    auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
+                    for (size_t k = 0; k < std::min<size_t>(sn, 8); ++k) {
+                        if (!Alive(sp[k])) continue;
+                        Obj mat = api.Call(m.rendererSharedMat, sp[k]);
+                        if (!Alive(mat)) continue;
+                        Obj shd = api.Call(m.matShader, mat);
+                        if (Alive(shd)) { shader = shd; break; }
+                    }
+                }
+            }
+        }
+        if (!Alive(shader)) {
+            masterStatus = "找不到可用的 URP Shader";
+            return false;
+        }
+
+        // Create root GameObject("Ryu_MMD")
+        Obj rootGo = api.il2cpp_object_new(m.goClass);
+        Obj rootName = api.il2cpp_string_new("Ryu_MMD");
+        void* ctorArgs[]{rootName};
+        api.Call(m.goCtorName, rootGo, ctorArgs);
+        Obj rootTf = api.Call(m.goTransform, rootGo);
+
+        // Attach Animator so Ryu integrates seamlessly with Actor dropdown, Skeleton editor, & Animation playback!
+        void* animAddArgs[]{m.animatorType};
+        Obj animComp = api.Call(m.goAddComp, rootGo, animAddArgs);
+
+        // Build full bone Transform hierarchy
+        std::vector<Obj> boneTfs(pmx.bones.size(), nullptr);
+        for (size_t i = 0; i < pmx.bones.size(); ++i) {
+            Obj bGo = api.il2cpp_object_new(m.goClass);
+            std::string bn = pmx.bones[i].name.empty() ? ("bone_" + std::to_string(i)) : pmx.bones[i].name;
+            Obj bName = api.il2cpp_string_new(bn.c_str());
+            void* ba[]{bName};
+            api.Call(m.goCtorName, bGo, ba);
+            boneTfs[i] = api.Call(m.goTransform, bGo);
+        }
+        for (size_t i = 0; i < pmx.bones.size(); ++i) {
+            int p = pmx.bones[i].parent;
+            Obj parentTf = (p >= 0 && size_t(p) < boneTfs.size()) ? boneTfs[size_t(p)] : rootTf;
+            bool worldStays = false;
+            void* spArgs[]{parentTf, &worldStays};
+            api.Call(m.tfSetParent, boneTfs[i], spArgs);
+            Vec lp{pmx.bones[i].localPos.x, pmx.bones[i].localPos.y, pmx.bones[i].localPos.z};
+            void* lpArgs[]{&lp};
+            api.Call(m.setLocalPos, boneTfs[i], lpArgs);
+        }
+
+        // Build UnityEngine.Mesh
+        Obj mesh = api.il2cpp_object_new(m.meshClass);
+        api.Call(m.meshCtor, mesh);
+        masterKeepObjs.emplace_back(mesh);
+
+        // Set vertices, normals, UVs, boneWeights
+        const size_t vc = pmx.vertices.size();
+        Obj vArr = api.il2cpp_array_new(m.vec3Class, vc);
+        Obj nArr = api.il2cpp_array_new(m.vec3Class, vc);
+        Obj uArr = api.il2cpp_array_new(m.vec2Class, vc);
+        Obj bwArr = api.il2cpp_array_new(m.bwClass, vc);
+        std::memcpy(static_cast<char*>(vArr) + 32, pmx.vertices.data(), vc * sizeof(GflPmx::Vec3));
+        std::memcpy(static_cast<char*>(nArr) + 32, pmx.normals.data(), vc * sizeof(GflPmx::Vec3));
+        std::memcpy(static_cast<char*>(uArr) + 32, pmx.uvs.data(), vc * sizeof(GflPmx::Vec2));
+        std::memcpy(static_cast<char*>(bwArr) + 32, pmx.weights.data(), vc * sizeof(GflPmx::UnityBoneWeight));
+        { void* a[]{vArr}; api.Call(m.meshSetVerts, mesh, a); }
+        { void* a[]{nArr}; api.Call(m.meshSetNormals, mesh, a); }
+        { void* a[]{uArr}; api.Call(m.meshSetUv, mesh, a); }
+        { void* a[]{bwArr}; api.Call(m.meshSetBoneWeights, mesh, a); }
+
+        // Build inverse bindpose matrices (column-major identity with -worldPos in column 3)
+        const size_t bc = pmx.bones.size();
+        Obj bpArr = api.il2cpp_array_new(m.mat4Class, bc);
+        auto* bpPtr = reinterpret_cast<Mat4*>(static_cast<char*>(bpArr) + 32);
+        for (size_t i = 0; i < bc; ++i) {
+            Mat4 inv{};
+            inv.m[0] = 1.f; inv.m[5] = 1.f; inv.m[10] = 1.f; inv.m[15] = 1.f;
+            inv.m[12] = -pmx.bones[i].worldPos.x;
+            inv.m[13] = -pmx.bones[i].worldPos.y;
+            inv.m[14] = -pmx.bones[i].worldPos.z;
+            bpPtr[i] = inv;
+        }
+        { void* a[]{bpArr}; api.Call(m.meshSetBindposes, mesh, a); }
+
+        // Load BMP textures into Unity Texture2D (first so we know which materials need alpha blending!)
+        fs::path modelDir = pmxPath.parent_path();
+        std::vector<Obj> texObjs(pmx.textures.size(), nullptr);
+        std::vector<bool> texHasAlpha(pmx.textures.size(), false);
+        if (m.tex2dClass && (m.tex2dCtor || m.tex2dCtor2) && m.tex2dLoadRaw && m.tex2dApply && m.byteClass) {
+            for (size_t ti = 0; ti < pmx.textures.size(); ++ti) {
+                if (pmx.textures[ti].empty()) continue;
+                try {
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, pmx.textures[ti].c_str(), int(pmx.textures[ti].size()), nullptr, 0);
+                    std::wstring relW(wlen, L'\0');
+                    MultiByteToWideChar(CP_UTF8, 0, pmx.textures[ti].c_str(), int(pmx.textures[ti].size()), relW.data(), wlen);
+                    GflPmx::RgbaImage img;
+                    if (!GflPmx::LoadBmpRgba(modelDir / relW, img)) continue;
+                    texHasAlpha[ti] = img.hasAlpha;
+                    Obj t2d = api.il2cpp_object_new(m.tex2dClass);
+                    if (m.tex2dCtor) {
+                        int fmtRgba32 = 4; // UnityEngine.TextureFormat.RGBA32
+                        bool mipChain = false;
+                        void* ta[]{&img.width, &img.height, &fmtRgba32, &mipChain};
+                        api.Call(m.tex2dCtor, t2d, ta);
+                    } else {
+                        void* ta[]{&img.width, &img.height};
+                        api.Call(m.tex2dCtor2, t2d, ta);
+                    }
+                    Obj byteArr = api.il2cpp_array_new(m.byteClass, img.rgba.size());
+                    std::memcpy(static_cast<char*>(byteArr) + 32, img.rgba.data(), img.rgba.size());
+                    void* la[]{byteArr};
+                    api.Call(m.tex2dLoadRaw, t2d, la);
+                    api.Call(m.tex2dApply, t2d);
+                    texObjs[ti] = t2d;
+                    masterKeepObjs.emplace_back(t2d);
+                } catch (const std::exception& ex) {
+                    Log("Ryu texture skip [" + pmx.textures[ti] + "]: " + ex.what());
+                }
+            }
+        }
+
+        // Build submeshes (one per PMX material)
+        int subCount = std::max(1, int(pmx.materials.size()));
+        { void* a[]{&subCount}; api.Call(m.meshSetSubMeshCount, mesh, a); }
+        for (int mi = 0; mi < int(pmx.materials.size()); ++mi) {
+            const auto& mat = pmx.materials[size_t(mi)];
+            bool needsAlpha = (mat.textureIndex >= 0 && size_t(mat.textureIndex) < texHasAlpha.size() &&
+                               texHasAlpha[size_t(mat.textureIndex)]);
+            int off = std::clamp(mat.indexOffset, 0, int(pmx.indices.size()));
+            int cnt = (needsAlpha && !Alive(alphaShader)) ? 0 : std::clamp(mat.indexCount, 0, int(pmx.indices.size()) - off);
+            Obj idxArr = api.il2cpp_array_new(m.int32Class, size_t(cnt));
+            if (cnt > 0) std::memcpy(static_cast<char*>(idxArr) + 32, pmx.indices.data() + off, size_t(cnt) * sizeof(int));
+            void* a[]{idxArr, &mi};
+            api.Call(m.meshSetTriangles, mesh, a);
+        }
+        if (m.meshRecalcBounds) api.Call(m.meshRecalcBounds, mesh);
+
+        // Create Unity Materials (using alphaShader for transparent overlays like pubic hair t007/t008!)
+        Obj matArr = api.il2cpp_array_new(m.matClass, size_t(subCount));
+        auto* matPtr = reinterpret_cast<Obj*>(static_cast<char*>(matArr) + 32);
+        struct UnityColor { float r, g, b, a; };
+        for (int mi = 0; mi < subCount; ++mi) {
+            bool needsAlpha = (mi < int(pmx.materials.size()) &&
+                               pmx.materials[size_t(mi)].textureIndex >= 0 &&
+                               size_t(pmx.materials[size_t(mi)].textureIndex) < texHasAlpha.size() &&
+                               texHasAlpha[size_t(pmx.materials[size_t(mi)].textureIndex)]);
+            Obj useShader = (needsAlpha && Alive(alphaShader)) ? alphaShader : shader;
+            Obj uMat = api.il2cpp_object_new(m.matClass);
+            void* ma[]{useShader};
+            api.Call(m.matCtor, uMat, ma);
+            if (mi < int(pmx.materials.size())) {
+                const auto& pm = pmx.materials[size_t(mi)];
+                if (m.matSetColor) {
+                    UnityColor col{pm.diffuse[0], pm.diffuse[1], pm.diffuse[2], pm.diffuse[3]};
+                    for (const char* prop : {"_BaseColor", "_Color"}) {
+                        Obj ps = api.il2cpp_string_new(prop);
+                        void* ca[]{ps, &col};
+                        try { api.Call(m.matSetColor, uMat, ca); } catch (...) {}
+                    }
+                }
+                if (m.matSetTex && pm.textureIndex >= 0 && size_t(pm.textureIndex) < texObjs.size() && texObjs[size_t(pm.textureIndex)]) {
+                    for (const char* prop : {"_BaseMap", "_MainTex"}) {
+                        Obj ps = api.il2cpp_string_new(prop);
+                        void* ta[]{ps, texObjs[size_t(pm.textureIndex)]};
+                        try { api.Call(m.matSetTex, uMat, ta); } catch (...) {}
+                    }
+                }
+            }
+            matPtr[mi] = uMat;
+            masterKeepObjs.emplace_back(uMat);
+        }
+
+        // Attach SkinnedMeshRenderer on rootGo
+        void* smrAddArgs[]{m.smrType};
+        Obj smr = api.Call(m.goAddComp, rootGo, smrAddArgs);
+        { void* a[]{mesh}; api.Call(m.smrSetSharedMesh, smr, a); }
+        Obj bonesArr = api.il2cpp_array_new(m.tfClass, bc);
+        auto* bPtr = reinterpret_cast<Obj*>(static_cast<char*>(bonesArr) + 32);
+        for (size_t i = 0; i < bc; ++i) bPtr[i] = boneTfs[i];
+        { void* a[]{bonesArr}; api.Call(m.smrSetBones, smr, a); }
+        if (!boneTfs.empty()) { void* a[]{boneTfs[0]}; api.Call(m.smrSetRootBone, smr, a); }
+        { void* a[]{matArr}; api.Call(m.renSetSharedMats, smr, a); }
+        bool on = true;
+        void* onArgs[]{&on};
+        if (m.smrSetUpdateOffscreen) { try { api.Call(m.smrSetUpdateOffscreen, smr, onArgs); } catch (...) {} }
+
+        // Place on Layer 13 (GFL2 character layer) directly in front of camera (offset +0.55m right if a Doll is already spawned!)
+        int lyr13 = 13;
+        if (m.goSetLayer) {
+            void* la[]{&lyr13};
+            try { api.Call(m.goSetLayer, rootGo, la); } catch (...) {}
+            for (Obj btf : boneTfs) {
+                Obj bgo = api.Call(m.gameObject, btf);
+                if (Alive(bgo)) { try { api.Call(m.goSetLayer, bgo, la); } catch (...) {} }
+            }
+        }
+        Vec pos{};
+        PlaceInFrontOfCamera(rootTf, pos);
+        if (Alive(spawnedGo.Get())) {
+            // Stand side-by-side next to the spawned Doll so they don't overlap!
+            Obj spTf = api.Call(m.goTransform, spawnedGo.Get());
+            if (Alive(spTf)) {
+                Vec spPos = api.Value<Vec>(m.position, spTf);
+                Vec spRight = api.Value<Vec>(m.right, spTf);
+                pos = spPos + spRight * 0.55f;
+                void* pa[]{&pos};
+                api.Call(m.setPosition, rootTf, pa);
+            }
+        }
+
+        int mId = api.Value<int>(m.id, animComp);
+        masterGo = Handle(rootGo);
+        masterAnim = Handle(animComp);
+        ScanMasterBones();
+        actors.push_back({mId, Handle(animComp), "Ryu [主控]", PathOf(rootTf), true, true});
+        if (selectAsTarget) {
+            selectedActorId = mId;
+            selectedActorName = "Ryu [主控]";
+            ScanBonesForSelected();
+        }
+        masterStatus = "已生成主控角色：Ryu (" + std::to_string(pmx.vertices.size()) + " 頂點 / " + std::to_string(bc) + " 骨骼)";
+        statusMessage = masterStatus;
+        Log("SpawnRyuMaster: ok verts=" + std::to_string(pmx.vertices.size()) + " bones=" + std::to_string(bc) +
+            " mats=" + std::to_string(subCount) + " pos=(" + std::to_string(pos.x) + "," + std::to_string(pos.y) + "," + std::to_string(pos.z) + ")");
+        return true;
+    } catch (const std::exception& ex) {
+        masterStatus = std::string("Ryu 生成失敗：") + ex.what();
+        statusMessage = masterStatus;
+        Log("SpawnRyuMaster error: " + std::string(ex.what()));
+        return false;
+    }
 }
 
 bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid, bool selectAsTarget) {
@@ -2258,6 +3289,7 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
     // Disable only Ragdoll/IK scripts, keep RoleMeshRes & LODCustomGroup enabled, and trigger LOD0 mesh streaming!
     int disabledScripts = 0;
     Obj lodGroupComp = nullptr;
+    Obj repModelComp = nullptr;
     if (m.goGetComponents && m.compType && m.behSetEnabled && api.il2cpp_class_get_name) {
         try {
             void* ca[]{m.compType};
@@ -2277,8 +3309,155 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                         try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
                     } else if (cnStr == "RoleMeshRes") {
                         try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
-                    } else if (cnStr == "RagdollManagerGen" || cnStr == "RagdollMonitor" ||
-                               cnStr == "RoleSpawnAnimtionCtrl" || cnStr == "GFAimIK" || cnStr == "LookAtIK") {
+                    } else if (cnStr == "ReplaceableModel") {
+                        repModelComp = cp[k];
+                        try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
+                        // Initialize ReplaceableModel:
+                        //   1) BindGo(cloneGo)
+                        //   2) InitParts(0, 0, ModelConfigId + 1,000,000)
+                        //   3) Find & invoke the parameterless Init() that populates IPENMNKAKJI (Dictionary<string, SMR>)
+                        //      so EquipPart(groupId, p1ListId) no longer throws NullReferenceException!
+                        if (api.il2cpp_class_get_methods && api.il2cpp_method_get_param_count &&
+                            api.il2cpp_method_get_param && api.il2cpp_method_get_return_type && api.il2cpp_type_get_name &&
+                            api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_value) {
+                            Obj rCls = api.il2cpp_object_get_class(cp[k]);
+                            Obj fIpen = api.il2cpp_class_get_field_from_name(rCls, "IPENMNKAKJI");
+                            Obj fEiio = api.il2cpp_class_get_field_from_name(rCls, "EIIOPINIOAG");
+                            auto dictCount = [&](Obj fld) -> int {
+                                if (!fld) return -1;
+                                Obj val = nullptr;
+                                api.il2cpp_field_get_value(cp[k], fld, &val);
+                                if (!val) return -1;
+                                Obj vc = api.il2cpp_object_get_class(val);
+                                Method mc = vc ? api.TryGet(vc, "get_Count", 0) : nullptr;
+                                return mc ? api.Value<int>(mc, val) : -1;
+                            };
+
+                            Method mBindGo = nullptr, mInitParts = nullptr, mEquipPart = nullptr;
+                            std::vector<std::pair<std::string, Method>> zeroArgVoids;
+                            void* miter = nullptr;
+                            while (Method meth = api.il2cpp_class_get_methods(rCls, &miter)) {
+                                const char* mn = api.il2cpp_method_get_name ? api.il2cpp_method_get_name(meth) : "";
+                                std::string mns(mn ? mn : "");
+                                Obj rt = api.il2cpp_method_get_return_type(meth);
+                                const char* rn = rt ? api.il2cpp_type_get_name(rt) : nullptr;
+                                if (!rn || std::string(rn) != "System.Void") continue;
+                                uint32_t pc = api.il2cpp_method_get_param_count(meth);
+                                if (pc == 0) {
+                                    if (mns != ".ctor" && mns != ".cctor" && mns != "OnDestroy" &&
+                                        mns != "LGOGHPFFPAB" && mns != "Finalize") {
+                                        zeroArgVoids.push_back({mns, meth});
+                                    }
+                                } else if (pc == 1) {
+                                    Obj p0 = api.il2cpp_method_get_param(meth, 0);
+                                    const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
+                                    if (p0n && std::string(p0n) == "UnityEngine.GameObject") mBindGo = meth;
+                                } else if (pc == 2) {
+                                    Obj p0 = api.il2cpp_method_get_param(meth, 0);
+                                    Obj p1 = api.il2cpp_method_get_param(meth, 1);
+                                    const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
+                                    const char* p1n = p1 ? api.il2cpp_type_get_name(p1) : nullptr;
+                                    if (p0n && p1n && std::string(p0n) == "System.UInt32" && std::string(p1n) == "System.UInt32") {
+                                        mEquipPart = meth;
+                                    }
+                                } else if (pc == 3) {
+                                    Obj p2 = api.il2cpp_method_get_param(meth, 2);
+                                    const char* p2n = p2 ? api.il2cpp_type_get_name(p2) : nullptr;
+                                    if (p2n && std::string(p2n) == "System.UInt32") mInitParts = meth;
+                                }
+                            }
+
+                            if (mBindGo) {
+                                void* ba[]{cloneGo};
+                                try { api.Call(mBindGo, cp[k], ba); } catch (...) {}
+                            }
+                            auto idIt = tableModelConfigIds.find(matchedCid);
+                            uint32_t partsTypeId = (idIt != tableModelConfigIds.end() && idIt->second > 0) ? (idIt->second + 1000000u) : 0;
+                            if (mInitParts && partsTypeId > 0) {
+                                int e0 = 0, e1 = 0;
+                                void* ra[]{&e0, &e1, &partsTypeId};
+                                try { api.Call(mInitParts, cp[k], ra); } catch (...) {}
+                            }
+
+                            // If IPENMNKAKJI is still empty, locate & invoke the zero-arg Init() method on ReplaceableModel!
+                            if (dictCount(fIpen) <= 0) {
+                                for (const auto& [mname, meth] : zeroArgVoids) {
+                                    try {
+                                        api.Call(meth, cp[k]);
+                                        int cIpen = dictCount(fIpen);
+                                        int cEiio = dictCount(fEiio);
+                                        Log("ReplaceableModel." + mname + "() -> ipen=" + std::to_string(cIpen) + " eiio=" + std::to_string(cEiio));
+                                        if (cIpen > 0) break;
+                                    } catch (const std::exception& ex) {
+                                        Log("ReplaceableModel." + mname + "() err: " + std::string(ex.what()).substr(0, 80));
+                                    }
+                                }
+                            }
+
+                            // Re-run InitParts + EquipPart now that IPENMNKAKJI is populated!
+                            if (dictCount(fIpen) > 0 && partsTypeId > 0) {
+                                if (mInitParts) {
+                                    int e0 = 0, e1 = 0;
+                                    void* ra[]{&e0, &e1, &partsTypeId};
+                                    try { api.Call(mInitParts, cp[k], ra); } catch (...) {}
+                                }
+                                if (mEquipPart) {
+                                    auto gIt = tablePartsTypeGroups.find(partsTypeId);
+                                    if (gIt != tablePartsTypeGroups.end()) {
+                                        int equipped = 0;
+                                        for (uint32_t gid : gIt->second) {
+                                            uint32_t p1ListId = gid * 100u + 1u;
+                                            void* ea[]{&gid, &p1ListId};
+                                            try {
+                                                api.Call(mEquipPart, cp[k], ea);
+                                                ++equipped;
+                                            } catch (const std::exception& ex) {
+                                                Log("ReplaceableModel PreLOD EquipPart(" + std::to_string(gid) + ") err: " + std::string(ex.what()).substr(0, 80));
+                                            }
+                                        }
+                                        Log("ReplaceableModel PreLOD EquipPart(" + std::to_string(equipped) + "/" + std::to_string(gIt->second.size()) +
+                                            ") ipen=" + std::to_string(dictCount(fIpen)) + " eiio=" + std::to_string(dictCount(fEiio)));
+                                    }
+                                }
+                            }
+                        }
+                    } else if (cnStr == "BoneShakeCtrl" || cnStr == "RagdollManagerGen" || cnStr == "RagdollMonitor") {
+                        // Keep native hair/chest/cloth physics components enabled!
+                        try { api.Call(m.behSetEnabled, cp[k], actArgs); } catch (...) {}
+                        if (cnStr == "BoneShakeCtrl") {
+                            static bool dumpedShake = false;
+                            if (!dumpedShake && api.il2cpp_class_get_methods && api.il2cpp_class_get_fields) {
+                                dumpedShake = true;
+                                std::ostringstream out;
+                                Obj bCls = api.il2cpp_object_get_class(cp[k]);
+                                out << "=== CLASS BoneShakeCtrl ===\n";
+                                void* fiter = nullptr;
+                                while (Obj fld = api.il2cpp_class_get_fields(bCls, &fiter)) {
+                                    const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+                                    Obj ft = api.il2cpp_field_get_type ? api.il2cpp_field_get_type(fld) : nullptr;
+                                    const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : "?";
+                                    out << "  FIELD " << (ftn ? ftn : "?") << " " << (fn ? fn : "?") << "\n";
+                                }
+                                void* miter = nullptr;
+                                while (Method meth = api.il2cpp_class_get_methods(bCls, &miter)) {
+                                    const char* mn = api.il2cpp_method_get_name ? api.il2cpp_method_get_name(meth) : "?";
+                                    Obj rt = api.il2cpp_method_get_return_type ? api.il2cpp_method_get_return_type(meth) : nullptr;
+                                    const char* rn = (rt && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(rt) : "?";
+                                    uint32_t pc = api.il2cpp_method_get_param_count ? api.il2cpp_method_get_param_count(meth) : 0;
+                                    out << "  METHOD " << (rn ? rn : "?") << " " << (mn ? mn : "?") << "(";
+                                    for (uint32_t pi = 0; pi < pc; ++pi) {
+                                        Obj pt = api.il2cpp_method_get_param ? api.il2cpp_method_get_param(meth, pi) : nullptr;
+                                        const char* pn = (pt && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(pt) : "?";
+                                        if (pi > 0) out << ", ";
+                                        out << (pn ? pn : "?");
+                                    }
+                                    out << ")\n";
+                                }
+                                WriteFile(L"boneshake_api.txt", out.str());
+                            }
+                        }
+                    } else if (cnStr == "RoleSpawnAnimtionCtrl" || cnStr == "GFAimIK" || cnStr == "LookAtIK" ||
+                               cnStr == "MorphController") {
                         try {
                             api.Call(m.behSetEnabled, cp[k], offArgs);
                             ++disabledScripts;
@@ -2289,12 +3468,73 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
         } catch (...) {}
     }
 
+    // For modular ReplaceableModel skins (e.g. LevaSSR0102 / LoreleySSR0101 with _P1_/_P2_/_P3_ parts),
+    // extract short PartsResourceData keys (e.g. "P1_body1", "P1_cloth1") and pass them to ReplaceableModel!
+    std::vector<std::string> p1Names;
+    std::vector<std::string> p1ShortKeys;
+    if (m.getCompsInChildren && m.smrType && m.goSetActive) {
+        try {
+            bool includeInactive = true;
+            void* smrArgs[]{m.smrType, &includeInactive};
+            Obj smrArr = api.Call(m.getCompsInChildren, cloneAnim, smrArgs);
+            if (smrArr) {
+                auto smrCount = *reinterpret_cast<uintptr_t*>(static_cast<char*>(smrArr) + 24);
+                auto smrs = reinterpret_cast<Obj*>(static_cast<char*>(smrArr) + 32);
+                bool hasP1 = false, anyModularActive = false;
+                for (size_t i = 0; i < std::min<size_t>(smrCount, 128); ++i) {
+                    if (!Alive(smrs[i])) continue;
+                    std::string lowR = GflRoster::Lower(api.String(api.Call(m.name, smrs[i])));
+                    bool isMod = (lowR.find("_p1_") != std::string::npos ||
+                                  lowR.find("_p2_") != std::string::npos ||
+                                  lowR.find("_p3_") != std::string::npos);
+                    if (!isMod) continue;
+                    if (lowR.find("_p1_") != std::string::npos) hasP1 = true;
+                    Obj sgo = api.Call(m.gameObject, smrs[i]);
+                    if (Alive(sgo) && m.goActiveInHierarchy && api.Value<bool>(m.goActiveInHierarchy, sgo)) {
+                        anyModularActive = true;
+                    }
+                }
+                if (hasP1 && !anyModularActive) {
+                    std::set<std::string> shortSet;
+                    for (size_t i = 0; i < std::min<size_t>(smrCount, 128); ++i) {
+                        if (!Alive(smrs[i])) continue;
+                        std::string rawR = api.String(api.Call(m.name, smrs[i]));
+                        std::string lowR = GflRoster::Lower(rawR);
+                        if (lowR.find("_p1_") == std::string::npos || lowR.find("_lod0") == std::string::npos) continue;
+                        if (lowR.find("_dorm") != std::string::npos || lowR.find("_lodm0") != std::string::npos) continue;
+                        Obj curTf = api.Call(m.transform, smrs[i]);
+                        for (int depth = 0; depth < 16 && Alive(curTf); ++depth) {
+                            Obj curGo = api.Call(m.gameObject, curTf);
+                            if (Alive(curGo)) api.Call(m.goSetActive, curGo, actArgs);
+                            if (curTf == cloneTf) break;
+                            curTf = api.Call(m.parent, curTf);
+                        }
+                        if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, smrs[i], actArgs);
+                        p1Names.push_back(rawR);
+                        // Extract short part key matching PartsResourceData.bytes:
+                        // "c_LoreleySSR0101_slg_P1_body1_lod0" -> "P1_body1"
+                        auto p1Pos = lowR.find("_p1_");
+                        auto lodPos = lowR.find("_lod", p1Pos + 1);
+                        if (p1Pos != std::string::npos && lodPos != std::string::npos && lodPos > p1Pos + 1) {
+                            std::string sk = rawR.substr(p1Pos + 1, lodPos - (p1Pos + 1));
+                            if (shortSet.insert(sk).second) p1ShortKeys.push_back(sk);
+                        }
+                    }
+                    std::string skLog;
+                    for (const auto& s : p1ShortKeys) skLog += (skLog.empty() ? "" : ",") + s;
+                    Log("Activated default _P1_ modular parts (" + std::to_string(p1Names.size()) + " smrs, keys=" + skLog + ") for " + matchedCid);
+                }
+            }
+        } catch (...) {}
+    }
+
     // Trigger GFL2 LODCustomGroup -> RoleMeshRes to stream LOD 0 meshes from Addressables!
     std::string lodTriggerLog = "none";
     if (Alive(lodGroupComp) && api.il2cpp_class_get_methods && api.il2cpp_method_get_param_count &&
         api.il2cpp_method_get_param && api.il2cpp_method_get_return_type && api.il2cpp_type_get_name) {
         Obj lodCls = api.il2cpp_object_get_class(lodGroupComp);
-        Method mSetCam = nullptr, mSetLod2 = nullptr, mSetLod4 = nullptr;
+        Method mSetCam = nullptr, mSetLod2 = nullptr, mSetLod4 = nullptr, mLoadExtraSet = nullptr;
+        Obj extraSetType = nullptr;
         void* miter = nullptr;
         while (Method meth = api.il2cpp_class_get_methods(lodCls, &miter)) {
             Obj rt = api.il2cpp_method_get_return_type(meth);
@@ -2310,6 +3550,11 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
             else if (pc == 2 && ptype(0) == "System.Int32" && ptype(1) == "System.Action") mSetLod2 = meth;
             else if (pc == 4 && ptype(0) == "System.Int32" && ptype(1) == "System.Boolean" &&
                      ptype(2) == "System.Boolean" && ptype(3) == "System.Action") mSetLod4 = meth;
+            else if (pc == 2 && ptype(0) == "System.Collections.Generic.HashSet<System.String>" &&
+                     ptype(1) == "System.Action") {
+                mLoadExtraSet = meth;
+                extraSetType = api.il2cpp_method_get_param(meth, 0);
+            }
         }
         lodTriggerLog.clear();
         if (mSetCam && Alive(cam)) {
@@ -2329,10 +3574,107 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
             bool b1 = true, b2 = true;
             Obj nullAct = nullptr;
             void* a[]{&lod0, &b1, &b2, nullAct};
-            try { api.Call(mSetLod4, lodGroupComp, a); lodTriggerLog += "SetLod4(0,1,1)=ok"; }
-            catch (const std::exception& ex) { lodTriggerLog += std::string("SetLod4=err(") + ex.what() + ")"; }
+            try { api.Call(mSetLod4, lodGroupComp, a); lodTriggerLog += "SetLod4(0,1,1)=ok "; }
+            catch (const std::exception& ex) { lodTriggerLog += std::string("SetLod4=err(") + ex.what() + ") "; }
+        }
+        if (!p1Names.empty() && mLoadExtraSet && api.il2cpp_object_new && api.il2cpp_string_new) {
+            try {
+                // Obtain HashSet<string> class without il2cpp_class_from_type (which is obfuscated in GFL2):
+                // inspect LODCustomGroup's own HashSet<string> field to grab its live Il2CppClass*!
+                Obj hsCls = nullptr;
+                if (api.il2cpp_class_from_type && extraSetType) {
+                    hsCls = api.il2cpp_class_from_type(extraSetType);
+                }
+                if (!hsCls && api.il2cpp_class_get_fields && api.il2cpp_field_get_type && api.il2cpp_field_get_value) {
+                    void* fiter = nullptr;
+                    while (Obj fld = api.il2cpp_class_get_fields(lodCls, &fiter)) {
+                        Obj ft = api.il2cpp_field_get_type(fld);
+                        const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : nullptr;
+                        if (ftn && std::string(ftn) == "System.Collections.Generic.HashSet<System.String>") {
+                            Obj existing = nullptr;
+                            api.il2cpp_field_get_value(lodGroupComp, fld, &existing);
+                            if (existing) {
+                                hsCls = api.il2cpp_object_get_class(existing);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Method hsCtor = hsCls ? api.TryGet(hsCls, ".ctor", 0) : nullptr;
+                Method hsAdd = hsCls ? api.TryGet(hsCls, "Add", 1) : nullptr;
+                if (hsCls && hsCtor && hsAdd) {
+                    Obj hs = api.il2cpp_object_new(hsCls);
+                    api.Call(hsCtor, hs);
+                    for (const auto& nm : p1Names) {
+                        Obj s = api.il2cpp_string_new(nm.c_str());
+                        if (s) { void* addArgs[]{s}; api.Call(hsAdd, hs, addArgs); }
+                    }
+                    for (const auto& sk : p1ShortKeys) {
+                        Obj s = api.il2cpp_string_new(sk.c_str());
+                        if (s) { void* addArgs[]{s}; api.Call(hsAdd, hs, addArgs); }
+                    }
+                    Obj nullAct = nullptr;
+                    void* a[]{hs, nullAct};
+                    api.Call(mLoadExtraSet, lodGroupComp, a);
+                    lodTriggerLog += "LoadExtra(" + std::to_string(p1Names.size()) + ")=ok";
+                } else {
+                    lodTriggerLog += "LoadExtra=noHsCls";
+                }
+            } catch (const std::exception& ex) {
+                lodTriggerLog += std::string("LoadExtra=err(") + ex.what() + ")";
+            }
         }
         Log("LODCustomGroup trigger for " + matchedCid + ": " + lodTriggerLog);
+
+        // Step 4 & 5: Now that LODCustomGroup has set _lodLevel="lod0" and initialized RoleMeshRes,
+        // equip default P1 part in every PartsGroup via ReplaceableModel.EquipPart(groupId, groupId*100+1),
+        // then re-trigger LODCustomGroup ForceSwitchLOD(0) to stream the newly equipped P1 meshes!
+        if (Alive(repModelComp)) {
+            auto idIt = tableModelConfigIds.find(matchedCid);
+            if (idIt != tableModelConfigIds.end() && idIt->second > 0) {
+                uint32_t partsTypeId = idIt->second + 1000000u;
+                auto gIt = tablePartsTypeGroups.find(partsTypeId);
+                if (gIt != tablePartsTypeGroups.end()) {
+                    Obj rCls = api.il2cpp_object_get_class(repModelComp);
+                    Method mEquipPart = nullptr;
+                    void* riter = nullptr;
+                    while (Method meth = api.il2cpp_class_get_methods(rCls, &riter)) {
+                        Obj rt = api.il2cpp_method_get_return_type(meth);
+                        const char* rn = rt ? api.il2cpp_type_get_name(rt) : nullptr;
+                        if (!rn || std::string(rn) != "System.Void") continue;
+                        if (api.il2cpp_method_get_param_count(meth) == 2) {
+                            Obj p0 = api.il2cpp_method_get_param(meth, 0);
+                            Obj p1 = api.il2cpp_method_get_param(meth, 1);
+                            const char* p0n = p0 ? api.il2cpp_type_get_name(p0) : nullptr;
+                            const char* p1n = p1 ? api.il2cpp_type_get_name(p1) : nullptr;
+                            if (p0n && p1n && std::string(p0n) == "System.UInt32" && std::string(p1n) == "System.UInt32") {
+                                mEquipPart = meth;
+                                break;
+                            }
+                        }
+                    }
+                    if (mEquipPart) {
+                        int equipped = 0;
+                        for (uint32_t gid : gIt->second) {
+                            uint32_t p1ListId = gid * 100u + 1u;
+                            void* ea[]{&gid, &p1ListId};
+                            try {
+                                api.Call(mEquipPart, repModelComp, ea);
+                                ++equipped;
+                            } catch (const std::exception& ex) {
+                                Log(std::string("ReplaceableModel PostLOD EquipPart(") + std::to_string(gid) + "," + std::to_string(p1ListId) + ") err: " + ex.what());
+                            }
+                        }
+                        Log("ReplaceableModel PostLOD EquipPart(" + std::to_string(equipped) + "/" + std::to_string(gIt->second.size()) + ")=ok for " + matchedCid);
+                        if (equipped > 0 && mSetLod4) {
+                            int lod0 = 0; bool b1 = true, b2 = true; Obj nullAct = nullptr;
+                            void* a[]{&lod0, &b1, &b2, nullAct};
+                            try { api.Call(mSetLod4, lodGroupComp, a); } catch (...) {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Ensure SkinnedMeshRenderers with actual loaded meshes (prefer LOD0, fallback to LOD1 if LOD0 has null mesh!) are enabled
@@ -2374,14 +3716,17 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
                         if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, smr, offArgs);
                         continue;
                     }
-                    Obj curTf = api.Call(m.transform, smr);
-                    for (int depth = 0; depth < 16 && Alive(curTf); ++depth) {
-                        Obj curGo = api.Call(m.gameObject, curTf);
-                        if (Alive(curGo)) api.Call(m.goSetActive, curGo, actArgs);
-                        if (curTf == cloneTf) break;
-                        curTf = api.Call(m.parent, curTf);
+                    // When LODCustomGroup is present, do NOT force-activate intentionally inactive modular outfit parts (act=0)!
+                    if (!Alive(lodGroupComp)) {
+                        Obj curTf = api.Call(m.transform, smr);
+                        for (int depth = 0; depth < 16 && Alive(curTf); ++depth) {
+                            Obj curGo = api.Call(m.gameObject, curTf);
+                            if (Alive(curGo)) api.Call(m.goSetActive, curGo, actArgs);
+                            if (curTf == cloneTf) break;
+                            curTf = api.Call(m.parent, curTf);
+                        }
+                        if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, smr, actArgs);
                     }
-                    if (m.rendererSetEnabled) api.Call(m.rendererSetEnabled, smr, actArgs);
                     if (m.renForceOffSet) {
                         try { api.Call(m.renForceOffSet, smr, offArgs); } catch (...) {}
                     }
@@ -2452,24 +3797,113 @@ void PumpSpawnCheck() {
             if (sarr) {
                 auto sn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(sarr) + 24);
                 auto sp = reinterpret_cast<Obj*>(static_cast<char*>(sarr) + 32);
-                for (size_t k = 0; k < std::min<size_t>(sn, 64); ++k) {
+                std::ostringstream postOut;
+                postOut << "=== POST SPAWN (+30f) " << spawnedIdentity << " ===\n";
+                for (size_t k = 0; k < std::min<size_t>(sn, 128); ++k) {
                     if (!Alive(sp[k])) continue;
-                    std::string lowR = GflRoster::Lower(api.String(api.Call(m.name, sp[k])));
+                    std::string rName = api.String(api.Call(m.name, sp[k]));
+                    std::string lowR = GflRoster::Lower(rName);
                     if (lowR.find("hpmesh") != std::string::npos) continue;
                     ++smrTot;
+                    Obj sgo = api.Call(m.gameObject, sp[k]);
+                    bool act = (Alive(sgo) && m.goActiveInHierarchy) ? api.Value<bool>(m.goActiveInHierarchy, sgo) : true;
                     bool en = !m.rendererGetEnabled || api.Value<bool>(m.rendererGetEnabled, sp[k]);
+                    int vc = -1;
+                    if (m.smrSharedMesh && m.meshVertCount) {
+                        try {
+                            Obj mesh = api.Call(m.smrSharedMesh, sp[k]);
+                            if (Alive(mesh)) vc = api.Value<int>(m.meshVertCount, mesh);
+                        } catch (...) {}
+                    }
                     if (en) {
                         ++smrEn;
-                        if (m.smrSharedMesh && m.meshVertCount) {
-                            try {
-                                Obj mesh = api.Call(m.smrSharedMesh, sp[k]);
-                                if (Alive(mesh)) totalVerts += api.Value<int>(m.meshVertCount, mesh);
-                            } catch (...) {}
+                        if (vc > 0) totalVerts += vc;
+                    }
+                    bool vis = (m.renIsVisible && api.Value<bool>(m.renIsVisible, sp[k]));
+                    if (vis) ++smrVis;
+                    if (m.renForceOffGet && api.Value<bool>(m.renForceOffGet, sp[k])) ++smrForceOff;
+                    if (act || vc > 0 || lowR.find("_lod0") != std::string::npos) {
+                        postOut << "  " << rName << " act=" << act << " en=" << en << " vis=" << vis << " verts=" << vc << "\n";
+                    }
+                }
+                WriteFile(L"spawn_post_debug.txt", postOut.str());
+                if (!spawnedIdentity.empty()) {
+                    std::wstring perChar = L"spawn_post_" + std::wstring(spawnedIdentity.begin(), spawnedIdentity.end()) + L".txt";
+                    WriteFile(perChar.c_str(), postOut.str());
+                }
+                // Dump live RoleMeshRes & ReplaceableModel internals when ReplaceableModel is present (safe try/catch per field!)
+                try {
+                if (m.goGetComponents && m.compType && api.il2cpp_class_get_fields && api.il2cpp_field_get_value) {
+                    void* ca[]{m.compType};
+                    Obj carr = api.Call(m.goGetComponents, go, ca);
+                    if (carr) {
+                        auto cn = *reinterpret_cast<uintptr_t*>(static_cast<char*>(carr) + 24);
+                        auto cp = reinterpret_cast<Obj*>(static_cast<char*>(carr) + 32);
+                        Obj rmr = nullptr, rep = nullptr;
+                        for (size_t k = 0; k < std::min<size_t>(cn, 48); ++k) {
+                            if (!Alive(cp[k])) continue;
+                            const char* clsn = api.il2cpp_class_get_name(api.il2cpp_object_get_class(cp[k]));
+                            if (!clsn) continue;
+                            if (std::string(clsn) == "RoleMeshRes") rmr = cp[k];
+                            else if (std::string(clsn) == "ReplaceableModel") rep = cp[k];
+                        }
+                        if (Alive(rep) && Alive(rmr)) {
+                            std::ostringstream mo;
+                            mo << "=== MODULAR MESH STATE (" << spawnedIdentity << ") ===\n";
+                            Obj rmrCls = api.il2cpp_object_get_class(rmr);
+                            void* fiter = nullptr;
+                            while (Obj fld = api.il2cpp_class_get_fields(rmrCls, &fiter)) {
+                                const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+                                Obj ft = api.il2cpp_field_get_type ? api.il2cpp_field_get_type(fld) : nullptr;
+                                const char* ftn = (ft && api.il2cpp_type_get_name) ? api.il2cpp_type_get_name(ft) : "?";
+                                mo << "RoleMeshRes." << (fn ? fn : "?") << " [" << (ftn ? ftn : "?") << "]:";
+                                try {
+                                    Obj val = nullptr;
+                                    api.il2cpp_field_get_value(rmr, fld, &val);
+                                    if (!val) { mo << " null\n"; continue; }
+                                    Obj vCls = api.il2cpp_object_get_class(val);
+                                    Method mCount = vCls ? api.TryGet(vCls, "get_Count", 0) : nullptr;
+                                    if (mCount) {
+                                        int cnt = api.Value<int>(mCount, val);
+                                        mo << " count=" << cnt;
+                                        Method mKeys = api.TryGet(vCls, "get_Keys", 0);
+                                        if (mKeys && cnt > 0) {
+                                            Obj keysObj = api.Call(mKeys, val);
+                                            int shown = 0;
+                                            ForEachEnumerable(keysObj, [&](Obj item) {
+                                                if (shown++ < 40) mo << "\n    key=" << api.String(item);
+                                            });
+                                        }
+                                    }
+                                } catch (...) { mo << " <err>"; }
+                                mo << "\n";
+                            }
+                            Obj repCls = api.il2cpp_object_get_class(rep);
+                            void* rf = nullptr;
+                            while (Obj fld = api.il2cpp_class_get_fields(repCls, &rf)) {
+                                const char* fn = api.il2cpp_field_get_name ? api.il2cpp_field_get_name(fld) : "?";
+                                if (!fn) continue;
+                                std::string fns(fn);
+                                if (fns == "LodStringList" || fns == "allReplaceableMeshList" || fns == "_lodLevel" || fns == "IPENMNKAKJI" || fns == "EIIOPINIOAG") {
+                                    mo << "ReplaceableModel." << fns << ":";
+                                    try {
+                                        Obj val = nullptr;
+                                        api.il2cpp_field_get_value(rep, fld, &val);
+                                        if (!val) { mo << " null\n"; continue; }
+                                        if (fns == "_lodLevel") { mo << " \"" << api.String(val) << "\"\n"; continue; }
+                                        Obj vCls = api.il2cpp_object_get_class(val);
+                                        Method mCount = vCls ? api.TryGet(vCls, "get_Count", 0) : nullptr;
+                                        int cnt = mCount ? api.Value<int>(mCount, val) : -1;
+                                        mo << " count=" << cnt;
+                                    } catch (...) { mo << " <err>"; }
+                                    mo << "\n";
+                                }
+                            }
+                            WriteFile(L"modular_mesh_debug.txt", mo.str());
                         }
                     }
-                    if (m.renIsVisible && api.Value<bool>(m.renIsVisible, sp[k])) ++smrVis;
-                    if (m.renForceOffGet && api.Value<bool>(m.renForceOffGet, sp[k])) ++smrForceOff;
                 }
+                } catch (...) {}
             }
         }
         std::string rootInfo = "none";
@@ -2587,7 +4021,7 @@ void PumpPendingAddressableLoad() {
 }
 
 bool SpawnCharacterById(const std::string& requestedId, bool selectAsTarget) {
-    std::string cid = GflRoster::CanonicalId(requestedId);
+    std::string cid = rosterWhitelist.ResolveBoundModel(requestedId);
     if (cid.empty()) {
         spawnStatus = "請先選擇要生成的角色";
         return false;
@@ -2637,7 +4071,7 @@ bool SpawnCharacterById(const std::string& requestedId, bool selectAsTarget) {
 
 bool EnsureTargetForPlayback(const std::string& targetName) {
     if (targetName.empty()) return FindSelectedAnimator() != nullptr;
-    std::string wantCid = GflRoster::CanonicalId(targetName);
+    std::string wantCid = rosterWhitelist.ResolveBoundModel(targetName);
 
     // Prefer already-spawned matching character, then any active matching character in scene
     for (const auto& a : actors) {
@@ -2734,9 +4168,14 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         if (!importTargetId.empty() && !FindSelectedAnimator()) {
             EnsureTargetForPlayback(importTargetId);
         }
-        StartAsyncVmdFbxImport(cmd.text);
+        StartAsyncVmdFbxImport(cmd.text, false);
         break;
-    case A::ImportAnimJson: {
+    case A::ImportMasterAnimFile:
+        StartAsyncVmdFbxImport(cmd.text, true);
+        break;
+    case A::ImportAnimJson:
+    case A::ImportMasterAnimJson: {
+        bool isMaster = (cmd.action == A::ImportMasterAnimJson);
         try {
             int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd.text.c_str(), int(cmd.text.size()), nullptr, 0);
             std::wstring pW(wlen, L'\0');
@@ -2747,6 +4186,7 @@ void ProcessCommand(const GflPanel::Command& cmd) {
             in >> j;
             GflAnim::Clip clip;
             if (!clip.Read(j)) throw std::runtime_error("無效的動畫 JSON 格式");
+            if (isMaster) clip.actor = 0;
             fs::create_directories(ClipsDir());
             fs::path dest = ClipsDir() / (std::wstring(clip.id.begin(), clip.id.end()) + L".json");
             if (cmd.index == 0) {
@@ -2755,12 +4195,21 @@ void ProcessCommand(const GflPanel::Command& cmd) {
             }
             clips.erase(std::remove_if(clips.begin(), clips.end(), [&](const GflAnim::Clip& c) { return c.id == clip.id; }), clips.end());
             clips.push_back(clip);
-            selectedMotion = "clip:" + clip.id;
-            playbackDuration = clip.duration;
-            rangeStart = 0.f;
-            rangeEnd = clip.duration;
-            playbackTime = 0.f;
-            statusMessage = "已匯入動畫：" + clip.name;
+            if (clip.actor == 0) {
+                masterMotion = "clip:" + clip.id;
+                masterDuration = clip.duration;
+                masterRangeStart = 0.f;
+                masterRangeEnd = clip.duration;
+                masterTime = 0.f;
+                statusMessage = "已匯入主控動畫：" + clip.name;
+            } else {
+                selectedMotion = "clip:" + clip.id;
+                playbackDuration = clip.duration;
+                rangeStart = 0.f;
+                rangeEnd = clip.duration;
+                playbackTime = 0.f;
+                statusMessage = "已匯入配角動畫：" + clip.name;
+            }
         } catch (const std::exception& ex) {
             statusMessage = std::string("匯入失敗：") + ex.what();
         }
@@ -2786,33 +4235,158 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         }
         break;
     case A::ToggleLoop: loopEnabled = !loopEnabled; break;
+    case A::SyncAnimations: syncAnimations = !syncAnimations; break;
     case A::SetSpeed: playbackSpeed = std::clamp(cmd.value, 0.2f, 2.0f); break;
     case A::PlayMotion:
         if (!FindSelectedAnimator() && !spawnSelected.empty() && rosterWhitelist.Allows(spawnSelected)) {
             SpawnCharacterById(spawnSelected, true);
         }
         if (scannedBones.empty() && selectedActorId != 0) ScanBonesForSelected();
+        if (syncAnimations && masterMotion != "none" && !masterMotion.empty()) {
+            if (!Alive(masterAnim.Get())) SpawnRyuMaster(false);
+            if (masterBones.empty() && Alive(masterAnim.Get())) ScanMasterBones();
+            masterPlaying = true;
+            masterPaused = false;
+        }
+        AcquirePlayAnchor(false);
         playing = true;
         paused = false;
-        statusMessage = "正在播放動畫";
+        statusMessage = Alive(masterAnim.Get()) ? "正在播放動畫（以主控為參考點對齊）" : "正在播放動畫（已移至鏡頭前）";
         break;
     case A::StopMotion:
         playing = false;
         paused = false;
         activeSlot = -1;
+        if (syncAnimations) { masterPlaying = false; masterPaused = false; }
+        if (!playing && !masterPlaying) playAnchorActive = false;
         statusMessage = "已停止動畫";
         break;
-    case A::TogglePause: paused = !paused; break;
+    case A::TogglePause:
+        paused = !paused;
+        if (syncAnimations && masterPlaying) masterPaused = paused;
+        break;
     case A::SeekTime:
         playbackTime = std::clamp(cmd.value, 0.f, std::max(0.f, playbackDuration));
         paused = true;
         playing = true;
+        if (syncAnimations && masterDuration > 0.f) {
+            masterTime = std::clamp(cmd.value, 0.f, masterDuration);
+            masterPaused = true;
+            masterPlaying = true;
+        }
         break;
     case A::StepFrame:
         playbackTime = std::clamp(playbackTime + cmd.index * (1.f / 30.f), 0.f, std::max(0.f, playbackDuration));
         paused = true;
         playing = true;
+        if (syncAnimations && masterDuration > 0.f) {
+            masterTime = std::clamp(masterTime + cmd.index * (1.f / 30.f), 0.f, masterDuration);
+            masterPaused = true;
+            masterPlaying = true;
+        }
         break;
+    case A::MasterSelectMotion:
+        masterMotion = cmd.text;
+        masterTime = 0.f;
+        if (const auto* clip = FindClip(masterMotion)) {
+            masterDuration = clip->duration;
+            masterRangeStart = 0.f;
+            masterRangeEnd = clip->duration;
+        } else {
+            masterDuration = 0.f;
+        }
+        break;
+    case A::MasterToggleLoop: masterLoop = !masterLoop; break;
+    case A::MasterSetSpeed: masterSpeed = std::clamp(cmd.value, 0.2f, 2.0f); break;
+    case A::MasterPlay:
+        if (!Alive(masterAnim.Get())) SpawnRyuMaster(false);
+        if (masterBones.empty() && Alive(masterAnim.Get())) ScanMasterBones();
+        if (syncAnimations) {
+            if (!FindSelectedAnimator() && !spawnSelected.empty() && rosterWhitelist.Allows(spawnSelected)) {
+                SpawnCharacterById(spawnSelected, true);
+            }
+            if (scannedBones.empty() && selectedActorId != 0) ScanBonesForSelected();
+            playing = true;
+            paused = false;
+        }
+        AcquirePlayAnchor(false);
+        masterPlaying = true;
+        masterPaused = false;
+        statusMessage = "正在播放主控 (Ryu) 動畫（以主控為參考點）";
+        break;
+    case A::MasterStop:
+        masterPlaying = false;
+        masterPaused = false;
+        if (syncAnimations) { playing = false; paused = false; activeSlot = -1; }
+        if (!playing && !masterPlaying) playAnchorActive = false;
+        statusMessage = "已停止主控動畫";
+        break;
+    case A::MasterTogglePause:
+        masterPaused = !masterPaused;
+        if (syncAnimations && playing) paused = masterPaused;
+        break;
+    case A::MasterSeekTime:
+        masterTime = std::clamp(cmd.value, 0.f, std::max(0.f, masterDuration));
+        masterPaused = true;
+        masterPlaying = true;
+        if (syncAnimations && playbackDuration > 0.f) {
+            playbackTime = std::clamp(cmd.value, 0.f, playbackDuration);
+            paused = true;
+            playing = true;
+        }
+        break;
+    case A::MasterStepFrame:
+        masterTime = std::clamp(masterTime + cmd.index * (1.f / 30.f), 0.f, std::max(0.f, masterDuration));
+        masterPaused = true;
+        masterPlaying = true;
+        if (syncAnimations && playbackDuration > 0.f) {
+            playbackTime = std::clamp(playbackTime + cmd.index * (1.f / 30.f), 0.f, playbackDuration);
+            paused = true;
+            playing = true;
+        }
+        break;
+    case A::MasterMarkIn: masterRangeStart = std::clamp(masterTime, 0.f, std::max(0.f, masterRangeEnd - 0.2f)); break;
+    case A::MasterMarkOut: masterRangeEnd = std::clamp(masterTime, std::min(masterDuration, masterRangeStart + 0.2f), masterDuration); break;
+    case A::MasterToggleRangeLoop: masterRangeLoop = !masterRangeLoop; break;
+    case A::MasterResetRange: masterRangeStart = 0.f; masterRangeEnd = masterDuration; masterRangeLoop = false; break;
+    case A::MasterSaveSlice:
+    case A::MasterExportSlice: {
+        if (const auto* clip = FindClip(masterMotion)) {
+            try {
+                float s = masterRangeStart;
+                float e = (masterRangeEnd > s + 0.2f) ? masterRangeEnd : clip->duration;
+                std::string newId = "mslice_" + std::to_string(GetTickCount64());
+                std::string newName = cmd.text.empty() ? (clip->name + " (片段)") : cmd.text;
+                auto j = GflAnim::Slice(*clip, s, e, newId, newName);
+                j["actor"] = 0;
+                if (cmd.action == A::MasterSaveSlice) {
+                    fs::create_directories(ClipsDir());
+                    std::ofstream out(ClipsDir() / (std::wstring(newId.begin(), newId.end()) + L".json"), std::ios::binary);
+                    out << j.dump(2);
+                    GflAnim::Clip nc;
+                    if (nc.Read(j)) {
+                        clips.push_back(nc);
+                        masterMotion = "clip:" + nc.id;
+                        masterDuration = nc.duration;
+                        masterRangeStart = 0.f;
+                        masterRangeEnd = nc.duration;
+                        masterTime = 0.f;
+                    }
+                    statusMessage = "已保存主控動畫片段：" + newName;
+                } else {
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd.text.c_str(), int(cmd.text.size()), nullptr, 0);
+                    std::wstring pW(wlen, L'\0');
+                    MultiByteToWideChar(CP_UTF8, 0, cmd.text.c_str(), int(cmd.text.size()), pW.data(), wlen);
+                    std::ofstream out(fs::path(pW), std::ios::binary);
+                    out << j.dump(2);
+                    statusMessage = "已另存主控動畫片段 JSON";
+                }
+            } catch (const std::exception& ex) {
+                statusMessage = std::string("主控裁剪失敗：") + ex.what();
+            }
+        }
+        break;
+    }
     case A::MarkIn: rangeStart = std::clamp(playbackTime, 0.f, std::max(0.f, rangeEnd - 0.2f)); break;
     case A::MarkOut: rangeEnd = std::clamp(playbackTime, std::min(playbackDuration, rangeStart + 0.2f), playbackDuration); break;
     case A::ToggleRangeLoop: rangeLoop = !rangeLoop; break;
@@ -2858,7 +4432,24 @@ void ProcessCommand(const GflPanel::Command& cmd) {
     }
     case A::ResetBones:
         boneSettings.Reset();
-        statusMessage = "已還原全部骨架預設值";
+        statusMessage = "已還原配角全部骨架預設值";
+        break;
+    case A::MasterScanBones:
+        if (!Alive(masterAnim.Get())) SpawnRyuMaster(false);
+        ScanMasterBones();
+        statusMessage = masterBones.empty() ? "尚未生成主控角色 (Ryu)" : ("已掃描主控骨架：" + std::to_string(masterBones.size()) + " 節點");
+        break;
+    case A::MasterSetBoneValue: {
+        auto vals = masterBoneSettings.Get(cmd.text);
+        if (cmd.index >= 0 && cmd.index < 9) {
+            vals[cmd.index] = cmd.value;
+            masterBoneSettings.Set(cmd.text, vals);
+        }
+        break;
+    }
+    case A::MasterResetBones:
+        masterBoneSettings.Reset();
+        statusMessage = "已還原主控 (Ryu) 全部骨架預設值";
         break;
     case A::PairCreate: {
         std::string name = selectedActorName.empty() ? selectedMotion : (selectedActorName + " · " + selectedMotion);
@@ -2977,20 +4568,57 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         ScanSpawnTemplates();
         break;
     case A::SpawnSelect:
-        spawnSelected = cmd.text;
+        spawnSelected = rosterWhitelist.ResolveBoundModel(cmd.text);
         break;
+    case A::SpawnSelectSkin: {
+        std::string bk = GflRoster::BaseCharacterKey(cmd.text);
+        rosterWhitelist.BindSkin(bk, cmd.text);
+        spawnSelected = cmd.text;
+        SaveWhitelistToDisk();
+        spawnStatus = "已綁定時裝：" + GflRoster::BaseCharacterLabel(bk) + " → " + GflRoster::SkinLabel(cmd.text);
+        statusMessage = spawnStatus;
+        break;
+    }
     case A::SpawnCreate:
         SpawnCharacterById(spawnSelected, true);
         break;
+    case A::SpawnMasterRyu:
+        SpawnRyuMaster(true);
+        break;
+    case A::RemoveMasterRyu:
+        RemoveRyuMaster();
+        break;
     case A::SpawnMoveToCamera: {
-        Obj go = spawnedGo.Get();
-        Obj tf = Alive(go) && m.goTransform ? api.Call(m.goTransform, go) : nullptr;
-        Vec p{};
-        if (Alive(tf) && PlaceInFrontOfCamera(tf, p)) {
-            spawnStatus = "已將生成角色移至鏡頭正前方";
+        bool moved = false;
+        if (playAnchorActive) {
+            AcquirePlayAnchor(true);
+            moved = true;
+        } else {
+            Vec p{};
+            Obj mAnim = masterAnim.Get();
+            Obj mTf = Alive(mAnim) ? api.Call(m.transform, mAnim) : nullptr;
+            if (Alive(mTf) && PlaceInFrontOfCamera(mTf, p)) {
+                Quat r = api.Value<Quat>(m.rotation, mTf);
+                moved = true;
+                Obj go = spawnedGo.Get();
+                Obj tf = Alive(go) && m.goTransform ? api.Call(m.goTransform, go) : nullptr;
+                if (Alive(tf)) {
+                    void* pa[]{&p};
+                    void* ra[]{&r};
+                    api.Call(m.setPosition, tf, pa);
+                    api.Call(m.setRotation, tf, ra);
+                }
+            } else {
+                Obj go = spawnedGo.Get();
+                Obj tf = Alive(go) && m.goTransform ? api.Call(m.goTransform, go) : nullptr;
+                if (Alive(tf) && PlaceInFrontOfCamera(tf, p)) moved = true;
+            }
+        }
+        if (moved) {
+            spawnStatus = "已將互動角色移至鏡頭正前方";
             statusMessage = spawnStatus;
         } else {
-            spawnStatus = "無法取得目前相機或生成角色";
+            spawnStatus = "無法取得目前相機或已生成角色";
         }
         break;
     }
@@ -3016,7 +4644,7 @@ void PublishSnapshot() {
     s.selectedActorId = selectedActorId;
     s.selectedActorName = selectedActorName;
     for (const auto& a : actors) s.actors.push_back({a.id, a.name, a.path, a.hasSkinnedMesh, a.isSpawned});
-    for (const auto& c : clips) s.clips.push_back({c.id, c.name, c.duration});
+    for (const auto& c : clips) s.clips.push_back({c.id, c.name, c.duration, c.actor});
     s.selectedMotion = selectedMotion;
     s.playing = playing;
     s.paused = paused;
@@ -3028,9 +4656,23 @@ void PublishSnapshot() {
     s.rangeEnd = rangeEnd;
     s.rangeLoop = rangeLoop;
     s.importing = importInProgress.load();
+    s.masterMotion = masterMotion;
+    s.masterPlaying = masterPlaying;
+    s.masterPaused = masterPaused;
+    s.masterLoop = masterLoop;
+    s.syncAnimations = syncAnimations;
+    s.masterSpeed = masterSpeed;
+    s.masterTime = masterTime;
+    s.masterDuration = masterDuration;
+    s.masterRangeStart = masterRangeStart;
+    s.masterRangeEnd = masterRangeEnd;
+    s.masterRangeLoop = masterRangeLoop;
 
     for (const auto& b : scannedBones) {
         s.bones.push_back({b.key, b.name, b.group, boneSettings.Get(b.key)});
+    }
+    for (const auto& b : masterBones) {
+        s.masterBones.push_back({b.key, b.name, b.group, masterBoneSettings.Get(b.key)});
     }
 
     for (const auto& p : presetLib.pairs) {
@@ -3080,6 +4722,9 @@ void PublishSnapshot() {
     s.spawnedIdentity = spawnedIdentity;
     s.spawnStatus = spawnStatus;
     s.importTargetId = importTargetId;
+    s.skinBindings = rosterWhitelist.skinBindings;
+    s.masterSpawned = Alive(masterGo.Get());
+    s.masterStatus = masterStatus;
 
     std::lock_guard<std::mutex> lock(uiMutex);
     uiSnapshot = std::move(s);
@@ -3117,6 +4762,7 @@ void Tick() {
         PumpSpawnCheck();
         PumpNumpadHotkeys();
         ApplyPoseAndBones(dt);
+        ApplyMasterPose(dt);
         PumpFreeCamera(dt);
         PublishSnapshot();
 

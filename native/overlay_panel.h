@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -13,9 +14,12 @@ enum class Action {
     ImportSelectTarget,
     ImportAnimFile,
     ImportAnimJson,
+    ImportMasterAnimFile,
+    ImportMasterAnimJson,
     DeleteClip,
     SelectMotion,
     ToggleLoop,
+    SyncAnimations,
     SetSpeed,
     PlayMotion,
     StopMotion,
@@ -28,9 +32,27 @@ enum class Action {
     ResetRange,
     SaveSlice,
     ExportSlice,
+    // Master (Controlled / Ryu) Animation Controls
+    MasterSelectMotion,
+    MasterToggleLoop,
+    MasterSetSpeed,
+    MasterPlay,
+    MasterStop,
+    MasterTogglePause,
+    MasterSeekTime,
+    MasterStepFrame,
+    MasterMarkIn,
+    MasterMarkOut,
+    MasterToggleRangeLoop,
+    MasterResetRange,
+    MasterSaveSlice,
+    MasterExportSlice,
     ScanBones,
     SetBoneValue,
     ResetBones,
+    MasterScanBones,
+    MasterSetBoneValue,
+    MasterResetBones,
     PairCreate,
     PairUpdateRole,
     PairSelect,
@@ -58,6 +80,8 @@ enum class Action {
     SpawnCreate,
     SpawnMoveToCamera,
     SpawnRemove,
+    SpawnMasterRyu,
+    RemoveMasterRyu,
     WhitelistToggle,
     WhitelistSave,
     UiMode
@@ -90,6 +114,7 @@ struct ClipInfo {
     std::string id;
     std::string name;
     float duration = 0.f;
+    int actor = 1; // 0 = master (Ryu), 1 = partner (Doll)
 };
 
 struct PairInfo {
@@ -153,8 +178,22 @@ struct Snapshot {
     bool rangeLoop = false;
     bool importing = false;
 
+    // Master (Controlled / Ryu) animation playback
+    std::string masterMotion = "none";
+    bool masterPlaying = false;
+    bool masterPaused = false;
+    bool masterLoop = true;
+    bool syncAnimations = true;
+    float masterSpeed = 1.0f;
+    float masterTime = 0.f;
+    float masterDuration = 0.f;
+    float masterRangeStart = 0.f;
+    float masterRangeEnd = 0.f;
+    bool masterRangeLoop = false;
+
     // Skeleton
     std::vector<BoneInfo> bones;
+    std::vector<BoneInfo> masterBones;
 
     // Paired presets & Numpad 1-9 slots
     std::vector<PairInfo> pairs;
@@ -178,10 +217,13 @@ struct Snapshot {
     // Character Spawn & Whitelist
     std::vector<RosterInfo> roster;
     std::vector<std::string> spawnChoices;
+    std::map<std::string, std::string> skinBindings;
     std::string spawnSelected;
     std::string spawnedIdentity;
     std::string spawnStatus = "尚未生成角色";
     std::string importTargetId;
+    bool masterSpawned = false;
+    std::string masterStatus = "未生成主控角色 (Ryu MMD)";
 };
 
 using ReadFn = Snapshot(*)();

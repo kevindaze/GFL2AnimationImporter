@@ -11,23 +11,29 @@ using Json = nlohmann::json;
 struct Calibration {
     std::string target;
     std::string animation;
+    std::string masterAnimation;
     bool loop = true;
+    bool masterLoop = true;
     float speed = 1.0f;
     float rangeStart = 0.0f;
     float rangeEnd = 0.0f;
     bool rangeLoop = false;
     GflBones::Settings bones;
+    GflBones::Settings masterBones;
 
     Json Encode() const {
         return Json{
             {"target", target},
             {"animation", animation},
+            {"master_animation", masterAnimation},
             {"loop", loop},
+            {"master_loop", masterLoop},
             {"speed", speed},
             {"range_start", rangeStart},
             {"range_end", rangeEnd},
             {"range_loop", rangeLoop},
-            {"bones", bones.Encode()}
+            {"bones", bones.Encode()},
+            {"master_bones", masterBones.Encode()}
         };
     }
 
@@ -36,12 +42,15 @@ struct Calibration {
             Calibration c;
             c.target = j.value("target", std::string{});
             c.animation = j.at("animation").get<std::string>();
+            c.masterAnimation = j.value("master_animation", std::string{});
             c.loop = j.value("loop", true);
+            c.masterLoop = j.value("master_loop", true);
             c.speed = std::clamp(j.value("speed", 1.0f), 0.1f, 3.0f);
             c.rangeStart = std::max(0.0f, j.value("range_start", 0.0f));
             c.rangeEnd = std::max(0.0f, j.value("range_end", 0.0f));
             c.rangeLoop = j.value("range_loop", false);
             if (j.contains("bones") && !c.bones.Read(j.at("bones"))) return false;
+            if (j.contains("master_bones") && !c.masterBones.Read(j.at("master_bones"))) return false;
             *this = std::move(c);
             return true;
         } catch (...) {

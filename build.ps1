@@ -62,10 +62,21 @@ Copy-Item -Force -LiteralPath native\third_party\nlohmann\LICENSE.MIT -Destinati
 Copy-Item -Force -LiteralPath native\third_party\ufbx\LICENSE -Destination (Join-Path $OutputDirectory 'LICENSE.ufbx.txt')
 Copy-Item -Force -LiteralPath version.txt -Destination (Join-Path $OutputDirectory 'version.txt')
 
-# 5. Bundle DollMI 3DMigoto host runtime & Mods folder
-$dollmiOut = Join-Path $OutputDirectory 'runtime\dollmi'
-New-Item -ItemType Directory -Force $dollmiOut, (Join-Path $OutputDirectory 'Mods') | Out-Null
-Copy-Item -Force -Path 'native\third_party\dollmi\*' -Destination $dollmiOut
+# 5. Bundle DollMI 3DMigoto host runtime directly alongside GFL2.Launcher.exe and Mods\
+# (3DMigoto/XXMI rejects parent traversal like ..\..\Mods, so d3d11.dll & d3dx.ini MUST sit beside Mods\)
+New-Item -ItemType Directory -Force (Join-Path $OutputDirectory 'Mods') | Out-Null
+Copy-Item -Force -Path 'native\third_party\dollmi\*' -Destination $OutputDirectory
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $OutputDirectory 'runtime\dollmi')
+
+# 6. Copy local Ryu MMD master model if present on developer machine (skipped in CI)
+if (-not $CI) {
+    $localRyu = 'G:\Project\GFL2-mod\gfl2-resource\model\[MOD] man Ryu ~ to ~ (naked)'
+    if (Test-Path -LiteralPath $localRyu) {
+        $ryuOut = Join-Path $OutputDirectory 'models\ryu'
+        New-Item -ItemType Directory -Force $ryuOut | Out-Null
+        Copy-Item -Force -LiteralPath (Get-ChildItem -LiteralPath $localRyu -File | ForEach-Object { $_.FullName }) -Destination $ryuOut
+    }
+}
 
 if ($Test) {
     & cl.exe /nologo /O2 /MT /EHsc /W4 /std:c++20 /utf-8 /Fo:build\pose_tests.obj /Fe:build\pose_tests.exe tests\pose_tests.cpp
