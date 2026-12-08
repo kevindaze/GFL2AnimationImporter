@@ -42,7 +42,7 @@ if ($LASTEXITCODE) { throw 'MinHook 編譯失敗' }
 if ($LASTEXITCODE) { throw '遊戲內面板編譯失敗' }
 & cl.exe /nologo /c /O2 /MT /W4 /EHsc /std:c++20 /utf-8 /I build /FIversion_info.h /I native /I native\third_party /Fo:build\runtime.obj native\runtime.cpp
 if ($LASTEXITCODE) { throw '模組編譯失敗' }
-& link.exe /nologo /DLL "/OUT:$OutputDirectory\GFL2.LoungePose.dll" build\runtime.obj build\overlay_panel.obj build\buffer.obj build\hook.obj build\trampoline.obj build\hde64.obj kernel32.lib user32.lib gdi32.lib comdlg32.lib dbghelp.lib
+& link.exe /nologo /DLL "/OUT:$OutputDirectory\GFL2.LoungePose.dll" build\runtime.obj build\overlay_panel.obj build\buffer.obj build\hook.obj build\trampoline.obj build\hde64.obj kernel32.lib user32.lib gdi32.lib comdlg32.lib dbghelp.lib xaudio2.lib
 if ($LASTEXITCODE) { throw '模組連結失敗' }
 
 # 3. Native VMD/FBX Animation Importer helper executable
@@ -85,13 +85,21 @@ if (Test-Path -LiteralPath $bundledRyu) {
     Copy-Item -Force -LiteralPath (Get-ChildItem -LiteralPath $bundledRyu -File | ForEach-Object { $_.FullName }) -Destination $ryuOut
 }
 
+# 7. Bundle interaction audio WAV assets into release output
+$bundledAudio = Join-Path $PSScriptRoot 'audio'
+if (Test-Path -LiteralPath $bundledAudio) {
+    $audioOut = Join-Path $OutputDirectory 'audio'
+    New-Item -ItemType Directory -Force $audioOut | Out-Null
+    Copy-Item -Force -Recurse -Path (Join-Path $bundledAudio '*') -Destination $audioOut
+}
+
 if ($Test) {
     & cl.exe /nologo /O2 /MT /EHsc /W4 /std:c++20 /utf-8 /Fo:build\pose_tests.obj /Fe:build\pose_tests.exe tests\pose_tests.cpp
     if ($LASTEXITCODE) { throw '姿勢測試編譯失敗' }
     & .\build\pose_tests.exe
     if ($LASTEXITCODE) { throw '姿勢數學測試失敗' }
 
-    & cl.exe /nologo /O2 /MT /EHsc /W4 /std:c++20 /utf-8 /I native /I native\third_party /Fo:build\gfl2_feature_tests.obj /Fe:build\gfl2_feature_tests.exe tests\gfl2_feature_tests.cpp build\buffer.obj build\hook.obj build\trampoline.obj build\hde64.obj /link kernel32.lib user32.lib
+    & cl.exe /nologo /O2 /MT /EHsc /W4 /std:c++20 /utf-8 /I native /I native\third_party /Fo:build\gfl2_feature_tests.obj /Fe:build\gfl2_feature_tests.exe tests\gfl2_feature_tests.cpp build\buffer.obj build\hook.obj build\trampoline.obj build\hde64.obj /link kernel32.lib user32.lib xaudio2.lib
     if ($LASTEXITCODE) { throw '功能測試編譯失敗' }
     & .\build\gfl2_feature_tests.exe
     if ($LASTEXITCODE) { throw '功能測試失敗' }

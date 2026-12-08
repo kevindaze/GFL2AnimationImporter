@@ -1,5 +1,6 @@
 #pragma once
 #include "bone_settings.h"
+#include "penis_attachment.h"
 #include <array>
 #include <map>
 #include <string>
@@ -20,8 +21,14 @@ struct Calibration {
     bool rangeLoop = false;
     GflBones::Settings bones;
     GflBones::Settings masterBones;
+    GflAttach::Target attachmentTarget = GflAttach::Target::Off;
+    GflAttach::Offsets attachmentOffsets{};
 
     Json Encode() const {
+        Json attOff = Json::object();
+        for (size_t i = 0; i < GflAttach::TargetCount; ++i) {
+            attOff[std::string(GflAttach::TargetKeys[i + 1])] = attachmentOffsets[i];
+        }
         return Json{
             {"target", target},
             {"animation", animation},
@@ -33,7 +40,9 @@ struct Calibration {
             {"range_end", rangeEnd},
             {"range_loop", rangeLoop},
             {"bones", bones.Encode()},
-            {"master_bones", masterBones.Encode()}
+            {"master_bones", masterBones.Encode()},
+            {"attachment_target", std::string(GflAttach::TargetKey(attachmentTarget))},
+            {"attachment_offsets_cm", attOff}
         };
     }
 
@@ -51,6 +60,18 @@ struct Calibration {
             c.rangeLoop = j.value("range_loop", false);
             if (j.contains("bones") && !c.bones.Read(j.at("bones"))) return false;
             if (j.contains("master_bones") && !c.masterBones.Read(j.at("master_bones"))) return false;
+            if (j.contains("attachment_target") && j.at("attachment_target").is_string()) {
+                c.attachmentTarget = GflAttach::ParseTarget(j.at("attachment_target").get<std::string>());
+            }
+            if (j.contains("attachment_offsets_cm") && j.at("attachment_offsets_cm").is_object()) {
+                const auto& off = j.at("attachment_offsets_cm");
+                for (size_t i = 0; i < GflAttach::TargetCount; ++i) {
+                    const std::string k(GflAttach::TargetKeys[i + 1]);
+                    if (off.contains(k) && off.at(k).is_array() && off.at(k).size() == 3) {
+                        c.attachmentOffsets[i] = GflAttach::ClampOffset(off.at(k).get<GflAttach::Offset>());
+                    }
+                }
+            }
             *this = std::move(c);
             return true;
         } catch (...) {

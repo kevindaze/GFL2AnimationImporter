@@ -261,6 +261,63 @@ HMODULE FindRemoteModule(HANDLE proc, const wchar_t* modName, std::wstring* full
 // DollMI-compatible Unity PlayerSettings.gpuSkinning patcher (required by 3DMigoto VB0/CS character mods).
 // Finds "public.app-category.games" (4-byte length 25 + 4-byte aligned zero padding) in globalgamemanagers,
 // backs up the original once to data\backups\globalgamemanagers.orig, and sets the single byte to 1.
+// Detect Steam library layout (...\steamapps\common\<folder>[\GF2 Game]\GF2_Exilium.exe)
+// and resolve its Steam AppID from appmanifest_*.acf so Steam performs a single launch
+// instead of killing and relaunching GF2_Exilium.exe (which drops 3DMigoto).
+std::string ParseAcfQuotedValue(const std::string& text, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = 0;
+    while ((pos = text.find(needle, pos)) != std::string::npos) {
+        size_t i = pos + needle.size();
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+        if (i < text.size() && text[i] == '"') {
+            size_t end = text.find('"', i + 1);
+            if (end != std::string::npos) return text.substr(i + 1, end - i - 1);
+        }
+        pos = i;
+    }
+    return {};
+}
+
+std::string ResolveSteamAppId(const fs::path& exePath) {
+    std::error_code ec;
+    fs::path dir = exePath.parent_path();
+    if (dir.empty()) return {};
+    if (_wcsicmp(dir.filename().c_str(), L"GF2 Game") == 0) dir = dir.parent_path();
+    fs::path common = dir.parent_path();
+    fs::path steamApps = common.parent_path();
+    if (_wcsicmp(common.filename().c_str(), L"common") != 0 ||
+        _wcsicmp(steamApps.filename().c_str(), L"steamapps") != 0)
+        return {};
+    std::string folderName = Utf8(dir.filename().wstring());
+    if (folderName.empty()) return {};
+    auto eqIcase = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+                return false;
+        return true;
+    };
+    for (const auto& entry : fs::directory_iterator(steamApps, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        auto fn = entry.path().filename().wstring();
+        if (fn.size() < 16 || _wcsnicmp(fn.c_str(), L"appmanifest_", 12) != 0 ||
+            _wcsicmp(entry.path().extension().c_str(), L".acf") != 0)
+            continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        if (!in) continue;
+        std::string content((std::istreambuf_iterator<char>(in)), {});
+        std::string installDir = ParseAcfQuotedValue(content, "installdir");
+        if (!eqIcase(installDir, folderName)) continue;
+        std::string appId = ParseAcfQuotedValue(content, "appid");
+        if (!appId.empty() && appId.size() <= 12 &&
+            std::all_of(appId.begin(), appId.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return appId;
+        }
+    }
+    return {};
+}
+
 void EnsureGpuSkinningEnabled(const fs::path& exePath) {
     try {
         std::wstring stem = exePath.stem().wstring();
@@ -452,8 +509,26 @@ int RunSelfTest(bool ciMode, const std::wstring& gameArg) {
         }
         FreeLibrary(mod);
 
+        // Verify Steam AppID resolution from steamapps/appmanifest_*.acf (direct and GF2 Game layouts)
+        {
+            fs::path tmpSteam = fs::temp_directory_path() / (L"gfl2_steam_test_" + std::to_wstring(GetCurrentProcessId()));
+            fs::remove_all(tmpSteam);
+            fs::create_directories(tmpSteam / L"steamapps" / L"common" / L"GIRLS' FRONTLINE 2 EXILIUM" / L"GF2 Game");
+            {
+                std::ofstream acf(tmpSteam / L"steamapps" / L"appmanifest_3308670.acf", std::ios::binary);
+                acf << "\"AppState\"\n{\n\t\"appid\"\t\t\"3308670\"\n\t\"installdir\"\t\t\"GIRLS' FRONTLINE 2 EXILIUM\"\n}\n";
+            }
+            fs::path directExe = tmpSteam / L"steamapps" / L"common" / L"GIRLS' FRONTLINE 2 EXILIUM" / L"GF2_Exilium.exe";
+            fs::path nestedExe = tmpSteam / L"steamapps" / L"common" / L"GIRLS' FRONTLINE 2 EXILIUM" / L"GF2 Game" / L"GF2_Exilium.exe";
+            if (ResolveSteamAppId(directExe) != "3308670") throw std::runtime_error("Steam direct AppID resolution failed");
+            if (ResolveSteamAppId(nestedExe) != "3308670") throw std::runtime_error("Steam nested AppID resolution failed");
+            if (!ResolveSteamAppId(L"G:\\GF2Exilium\\GF2 Game\\GF2_Exilium.exe").empty())
+                throw std::runtime_error("Standalone path must not resolve Steam AppID");
+            fs::remove_all(tmpSteam);
+        }
+
         std::ofstream out(outPath, std::ios::binary);
-        out << "PASS: native standalone launcher, limited process path query, game check, GF2_Start RVA, DLL load without bootstrap\n";
+        out << "PASS: native standalone launcher, limited process path query, game check, Steam AppID detection, GF2_Start RVA, DLL load without bootstrap\n";
         return 0;
     } catch (const std::exception& ex) {
         std::ofstream out(outPath, std::ios::binary);
@@ -876,14 +951,27 @@ struct App {
                         }
                     }
 
+                    std::string steamAppId = ResolveSteamAppId(exePath);
                     SHELLEXECUTEINFOW sei{sizeof(sei)};
                     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
                     sei.lpVerb = L"open";
-                    sei.lpFile = exePath.c_str();
-                    auto dir = exePath.parent_path().wstring();
-                    sei.lpDirectory = dir.c_str();
+                    std::wstring steamUri;
+                    std::wstring dir = exePath.parent_path().wstring();
+                    if (!steamAppId.empty()) {
+                        steamUri = L"steam://rungameid/" + Wide(steamAppId);
+                        AppendLog("Steam install detected (appid=" + steamAppId + "); launching via " + Utf8(steamUri));
+                        SetStatus(Tr(L"透過 Steam 啟動遊戲…", L"Launching via Steam…", L"Steam 経由で起動中…"),
+                                  Tr(L"偵測到 Steam 版遊戲，正透過 Steam 單次啟動以避免 3DMigoto 被重啟中斷…",
+                                     L"Steam edition detected; launching via Steam to prevent double-restart.",
+                                     L"Steam 版を検出。二重再起動を防ぐため Steam 経由で起動しています…"), true, false);
+                        sei.lpFile = steamUri.c_str();
+                    } else {
+                        sei.lpFile = exePath.c_str();
+                        sei.lpDirectory = dir.c_str();
+                    }
                     sei.nShow = SW_SHOWNORMAL;
-                    if (!ShellExecuteExW(&sei)) throw std::runtime_error("無法啟動 GF2_Exilium.exe");
+                    if (!ShellExecuteExW(&sei))
+                        throw std::runtime_error(steamAppId.empty() ? "無法啟動 GF2_Exilium.exe" : "無法透過 Steam 啟動遊戲");
                     if (sei.hProcess) CloseHandle(sei.hProcess);
 
                     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);

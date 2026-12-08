@@ -11,6 +11,7 @@
 #include "../native/pmx_loader.h"
 #include "../native/il2cpp_exports.h"
 #include "../native/user_paths.h"
+#include "../native/interaction_audio.h"
 
 int main() {
     // 1. GFL2 bone grouping & 9-DOF settings
@@ -230,6 +231,146 @@ int main() {
         fs::remove_all(tmpLocalApp);
     }
 
-    std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist, external models)\n";
+    // 8. Penis attachment math (Ryu MMD bone-driven) & preset serialization
+    {
+        using namespace GflAttach;
+        assert(ParseTarget("off") == Target::Off);
+        assert(ParseTarget("mouth") == Target::Mouth);
+        assert(ParseTarget("pelvis") == Target::Pelvis);
+        assert(ParseTarget("left_hand") == Target::LeftHand);
+        assert(ParseTarget("right_hand") == Target::RightHand);
+        assert(ParseTarget("unknown") == Target::Off);
+
+        auto clamped = ClampOffset({99.f, -99.f, 4.f});
+        assert(clamped[0] == 5.f && clamped[1] == -10.f && clamped[2] == 4.f);
+        assert(MarkerDurationMs == 5000);
+        assert(MarkerVisible(1000, 1000 + MarkerDurationMs));
+        assert(!MarkerVisible(6000, 1000 + MarkerDurationMs));
+
+        // Pelvis anchor & FollowPelvis alignment
+        Vec anchor{};
+        Axes axes{};
+        assert(PelvicAnchor({-0.1f, 0.9f, 0.f}, {0.1f, 0.9f, 0.f}, {0.f, 1.05f, 0.f}, {0.f, 0.f, 1.f}, anchor, &axes));
+        assert(Finite(anchor) && anchor.z > 0.f && anchor.y < 0.9f);
+
+        Probe probe{{0.f, 0.92f, 0.f}, {0.f, 0.92f, 0.155f}};
+        Vec targetPt{0.05f, 0.94f, 0.14f};
+        auto approach = FollowPelvis(probe, targetPt);
+        assert(approach.gate == FollowGate::Accepted);
+        Vec aimedTip = RotateAround(probe.base, approach.rotation, probe.tip);
+        Vec dirAim = Unit(aimedTip - probe.base);
+        Vec dirTarget = Unit(targetPt - probe.base);
+        assert(Dot(dirAim, dirTarget) > 0.9999f);
+
+        // Out-of-reach (> 1.3x length) rejected
+        auto tooFar = FollowPelvis(probe, {0.f, 0.92f, 0.30f});
+        assert(tooFar.gate == FollowGate::Reach);
+
+        // Crossing & root surface distance hysteresis
+        assert(CrossesPelvicAnchor(probe, {0.f, 0.92f, 0.08f}));
+        assert(!CrossesPelvicAnchor(probe, {0.05f, 0.92f, 0.08f}));
+        bool rootTouch = false;
+        assert(EnterRootContact(RootSurfaceDistance(probe, {0.f, 0.92f, 0.02f}), rootTouch));
+        assert(rootTouch);
+        assert(!EnterRootContact(0.038f, rootTouch) && rootTouch); // hysteresis holds below 4.2cm
+        assert(!EnterRootContact(0.050f, rootTouch) && !rootTouch); // released above 4.2cm
+
+        // Hand palm anchor & FollowPoint hysteresis
+        Vec palm = PalmAnchor({0.f, 0.9f, 0.15f}, {0.f, 1.0f, 0.15f});
+        assert(std::abs(palm.y - 0.955f) < 1e-4f);
+        assert(FollowPoint(probe, {0.01f, 0.92f, 0.15f}, false) == FollowGate::Accepted);
+        assert(FollowPoint(probe, {0.07f, 0.92f, 0.15f}, false) == FollowGate::Distance);
+        assert(FollowPoint(probe, {0.07f, 0.92f, 0.15f}, true) == FollowGate::Accepted);
+
+        // Mouth FollowTarget, insertion contact, LipOpening & JawAngle
+        Entrance mouth{{0.f, 0.92f, 0.17f}, {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, -1.f}};
+        Vec mouthDelta{};
+        assert(FollowTarget(mouth, probe, false, mouthDelta, true) == FollowGate::Accepted);
+        Probe insertedProbe{{0.f, 0.92f, 0.05f}, {0.f, 0.92f, 0.21f}};
+        auto mSample = SampleMouthContact(mouth, insertedProbe);
+        assert(mSample.touching && mSample.inserted && mSample.thickness > 0.02f);
+        LipOpening lips{};
+        for (int i = 0; i < 10; ++i) lips.Step(mSample.touching, mSample.inserted, mSample.thickness, 0.016f);
+        assert(lips.touching && lips.HasEntered() && lips.opening > 0.01f);
+        assert(JawAngle(lips.opening, 0.f, 0.09f) > 0.05f);
+
+        // Bone local rotation conversion preserves world delta
+        Quat parentW = EulerDegrees(15.f, 30.f, -10.f);
+        Quat localBase = EulerDegrees(5.f, -12.f, 8.f);
+        Quat curW = Unit(parentW * localBase);
+        Quat newLocal = ComputeBoneLocalRotation(parentW, curW, approach.rotation);
+        Quat checkW = Unit(parentW * newLocal);
+        assert(Same(checkW, Unit(approach.rotation * curW)));
+
+        // Calibration JSON round-trip preserves attachment settings
+        GflPresets::Calibration attCal;
+        attCal.target = "TestDoll";
+        attCal.animation = "clip:a";
+        attCal.attachmentTarget = Target::Pelvis;
+        attCal.attachmentOffsets[1] = {1.2f, -2.4f, 3.6f};
+        GflPresets::Calibration attCal2;
+        assert(attCal2.Read(attCal.Encode()));
+        assert(attCal2.attachmentTarget == Target::Pelvis);
+        assert(std::abs(attCal2.attachmentOffsets[1][0] - 1.2f) < 1e-4f);
+        assert(std::abs(attCal2.attachmentOffsets[1][1] - (-2.4f)) < 1e-4f);
+        assert(std::abs(attCal2.attachmentOffsets[1][2] - 3.6f) < 1e-4f);
+    }
+
+    // 9. Interaction audio settings, pleasure/climax meter, moan grace, and WAV parser
+    {
+        GflAudio::Settings s;
+        s.Read(nlohmann::json{{"impact", 150}, {"wet", -10}, {"climax", 65}, {"voice_volume", 80},
+                              {"voice", 2}, {"threshold", 0.5f}, {"auto_climax_no_insert", true}});
+        assert(s.impact == 100 && s.wet == 0 && s.climax == 65 && s.voiceVolume == 80);
+        assert(s.voice == 2 && std::abs(s.threshold - 0.5f) < 1e-4f && s.autoClimaxNoInsert);
+        GflAudio::Settings s2;
+        s2.Read(s.Encode());
+        assert(s2.impact == 100 && s2.climax == 65 && s2.voice == 2 && s2.autoClimaxNoInsert);
+
+        // Pleasure meter builds to 100% -> enters 8s climax burst -> resets to 0 after burst
+        GflAudio::PleasureMeter meter;
+        for (int i = 0; i < 140; ++i) meter.Step(true, 0.1f, 1.0f, 1.0f);
+        assert(meter.InBurst() && meter.pleasure == 1.f);
+        for (int i = 0; i < 85; ++i) meter.Step(false, 0.1f, 1.0f, 1.0f);
+        assert(!meter.InBurst() && meter.pleasure == 0.f);
+
+        // Moan grace holds for 500 ms after last contact
+        GflAudio::MoanContactGrace grace;
+        assert(grace.Active(true, true, 1000));
+        assert(grace.Active(true, false, 1400));
+        assert(!grace.Active(true, false, 1500));
+
+        // Bundled WAV asset parses cleanly as 16-bit PCM
+        std::filesystem::path wavPath = std::filesystem::path("audio") / "papaAudio.wav";
+        if (std::filesystem::is_regular_file(wavPath)) {
+            std::ifstream in(wavPath, std::ios::binary | std::ios::ate);
+            auto sz = in.tellg();
+            std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+            in.seekg(0);
+            in.read(reinterpret_cast<char*>(bytes.data()), sz);
+            auto wavInfo = GflAudio::ParsePcmWav(bytes);
+            assert(wavInfo.valid && wavInfo.format.wBitsPerSample == 16 && wavInfo.dataSize > 0);
+        }
+    }
+
+    // 10. Modular clothing/accessory bindings persistence per skin in Whitelist
+    {
+        GflRoster::Whitelist mwl;
+        mwl.BindSkin("Leva", "LevaSSR0102");
+        mwl.SetModularParts("LevaSSR0102", {{"head", 2}, {"cloth", 0}, {"body", 1}});
+        mwl.SetModularPart("ClukaySSR0103", "hip", 3);
+        auto enc = mwl.Encode();
+        GflRoster::Whitelist mwl2;
+        assert(mwl2.Read(enc));
+        assert(mwl2.skinBindings["Leva"] == "LevaSSR0102");
+        const auto* levaParts = mwl2.GetModularParts("LevaSSR0102");
+        assert(levaParts != nullptr && levaParts->size() == 3);
+        assert(levaParts->at("head") == 2 && levaParts->at("cloth") == 0 && levaParts->at("body") == 1);
+        const auto* clukayParts = mwl2.GetModularParts("ClukaySSR0103");
+        assert(clukayParts != nullptr && clukayParts->at("hip") == 3);
+        assert(mwl2.GetModularParts("GrozaSR01") == nullptr);
+    }
+
+    std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist/modular, external models, penis attachment, interaction audio)\n";
     return 0;
 }

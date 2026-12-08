@@ -249,6 +249,7 @@ struct Whitelist {
     std::set<std::string> disabled;
     std::set<std::string> discoveredModels;
     std::map<std::string, std::string> skinBindings; // baseKey -> bound modelId (e.g. "Leva" -> "LevaSSR0102")
+    std::map<std::string, std::map<std::string, int>> modularBindings; // modelId -> { slotKey -> activeVariant (0=hidden, 1..N=P1..PN) }
 
     bool Allows(const std::string& modelId) const {
         std::string id = CanonicalId(modelId);
@@ -275,6 +276,25 @@ struct Whitelist {
         std::string bk = BaseCharacterKey(baseKeyOrModel);
         std::string mid = CanonicalId(modelId);
         if (!bk.empty() && !mid.empty()) skinBindings[bk] = mid;
+    }
+
+    void SetModularPart(const std::string& modelId, const std::string& slotKey, int variant) {
+        std::string mid = CanonicalId(modelId);
+        if (mid.empty() || slotKey.empty() || variant < 0) return;
+        modularBindings[mid][slotKey] = variant;
+    }
+
+    void SetModularParts(const std::string& modelId, const std::map<std::string, int>& parts) {
+        std::string mid = CanonicalId(modelId);
+        if (mid.empty()) return;
+        if (parts.empty()) modularBindings.erase(mid);
+        else modularBindings[mid] = parts;
+    }
+
+    const std::map<std::string, int>* GetModularParts(const std::string& modelId) const {
+        std::string mid = CanonicalId(modelId);
+        auto it = modularBindings.find(mid);
+        return (it != modularBindings.end() && !it->second.empty()) ? &it->second : nullptr;
     }
 
     // Given a base character key (e.g. "Leva") or modelId, return the bound skin if one is bound,
@@ -331,7 +351,12 @@ struct Whitelist {
     }
 
     Json Encode() const {
-        return Json{{"schema", 2}, {"disabled", disabled}, {"skin_bindings", skinBindings}};
+        return Json{
+            {"schema", 3},
+            {"disabled", disabled},
+            {"skin_bindings", skinBindings},
+            {"modular_bindings", modularBindings}
+        };
     }
 
     bool Read(const Json& j) {
@@ -346,6 +371,20 @@ struct Whitelist {
                 }
                 if (j.contains("skin_bindings") && j["skin_bindings"].is_object()) {
                     skinBindings = j["skin_bindings"].get<std::map<std::string, std::string>>();
+                }
+                if (j.contains("modular_bindings") && j["modular_bindings"].is_object()) {
+                    modularBindings.clear();
+                    for (auto it = j["modular_bindings"].begin(); it != j["modular_bindings"].end(); ++it) {
+                        if (!it.value().is_object()) continue;
+                        std::map<std::string, int> parts;
+                        for (auto pit = it.value().begin(); pit != it.value().end(); ++pit) {
+                            if (pit.value().is_number_integer()) {
+                                int v = pit.value().get<int>();
+                                if (v >= 0) parts[pit.key()] = v;
+                            }
+                        }
+                        if (!parts.empty()) modularBindings[CanonicalId(it.key())] = std::move(parts);
+                    }
                 }
                 return true;
             }

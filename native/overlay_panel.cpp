@@ -23,6 +23,7 @@ ReadFn readSnapshot = nullptr;
 ExecFn executeCmd = nullptr;
 
 HWND ownerWnd = nullptr;
+HWND markerWnd = nullptr;
 HINSTANCE moduleInst = nullptr;
 HFONT fontRegular = nullptr, fontTitle = nullptr, fontNote = nullptr;
 
@@ -48,7 +49,7 @@ Snapshot snap;
 std::map<std::string, bool> groups{
     {"secImport", true}, {"secMasterLibrary", true}, {"secLibrary", true},
     {"secCalibration", true}, {"grpPairList", true}, {"grpPartnerCal", true}, {"grpMasterCal", true},
-    {"secPresets", true}, {"grpSlotList", false},
+    {"secAttach", true}, {"secSound", true}, {"secPresets", true}, {"grpSlotList", false},
     {"secBones", true}, {"secFreecam", true},
     {"secExtModels", true}, {"secMaster", true}, {"secSpawn", true}, {"secModularParts", true}, {"secWhitelist", false},
     {"grpTrim", false}, {"grpMasterTrim", false}
@@ -527,6 +528,100 @@ void BuildRows() {
                         L"シークバー操作で一時停止・1フレーム = 1/30秒。"));
         }
 
+        if (AddSection("secAttach", L(L"陰莖吸附 (Ryu)", L"Penis Attachment (Ryu)", L"ペニス吸着 (Ryu)"))) {
+            const wchar_t* targetLabels[5]{
+                L(L"關閉", L"Off", L"オフ"),
+                L(L"嘴部", L"Mouth", L"口"),
+                L(L"骨盆", L"Pelvis", L"骨盤"),
+                L(L"左手", L"Left Hand", L"左手"),
+                L(L"右手", L"Right Hand", L"右手")
+            };
+            int curT = std::clamp(snap.attachTarget, 0, 4);
+            AddRow(std::wstring(L(L"吸附目標：", L"Target: ", L"吸着対象：")) + targetLabels[curT] + L" ▼",
+                   Action::AttachSetTarget, -1);
+            AddNotice(std::wstring(L(L"狀態：", L"Status: ", L"状態：")) + Wide(snap.attachStatus));
+            if (curT > 0) {
+                const auto& off = snap.attachOffsets[size_t(curT - 1)];
+                const wchar_t* axisLabels[3]{
+                    L(L"左右偏移 X (cm)", L"Offset X (cm)", L"左右オフセット X (cm)"),
+                    L(L"上下偏移 Y (cm)", L"Offset Y (cm)", L"上下オフセット Y (cm)"),
+                    L(L"前後偏移 Z (cm)", L"Offset Z (cm)", L"前後オフセット Z (cm)")
+                };
+                const float limits[3]{5.f, 10.f, 10.f};
+                for (int axis = 0; axis < 3; ++axis) {
+                    Row sl;
+                    sl.label = axisLabels[axis];
+                    sl.slider = true;
+                    sl.action = Action::AttachSetOffset;
+                    sl.index = axis;
+                    sl.value = off[size_t(axis)];
+                    sl.low = -limits[axis];
+                    sl.high = limits[axis];
+                    sl.step = 0.2f;
+                    sl.depth = 1;
+                    rows.push_back(std::move(sl));
+                }
+                AddRow(L(L"重設目前目標偏移", L"Reset Target Offset", L"現在のオフセットをリセット"),
+                       Action::AttachResetOffset, 0, 0.f, 1);
+            }
+            AddNotice(L(L"使用內建 Ryu MMD 骨架直接追蹤，可隨配對動畫一併儲存。",
+                        L"Drives bundled Ryu MMD shaft bones directly; saved with paired presets.",
+                        L"内蔵 Ryu MMD のボーンを直接追従します。ペア設定と一緒に保存されます。"));
+        }
+
+        if (AddSection("secSound", L(L"互動聲音設定", L"Interaction Audio", L"インタラクション音声"))) {
+            const wchar_t* voiceLabels[3]{
+                L(L"關閉 (Off)", L"Off", L"オフ (Off)"),
+                L(L"輕柔 (Light)", L"Light", L"ライト (Light)"),
+                L(L"深沉 (Deep)", L"Deep", L"ディープ (Deep)")
+            };
+            int curV = std::clamp(snap.soundVoice, 0, 2);
+            AddRow(std::wstring(L(L"人聲類型：", L"Voice Style: ", L"ボイス種類：")) + voiceLabels[curV] + L" ▼",
+                   Action::SoundSelectVoice, -1);
+
+            const wchar_t* volLabels[4]{
+                L(L"撞擊音量 (%)", L"Impact Volume (%)", L"接触音量 (%)"),
+                L(L"口交水聲 (%)", L"Mouth Wet Volume (%)", L"口交水音 (%)"),
+                L(L"高潮音效 (%)", L"Climax SFX (%)", L"絶頂効果音 (%)"),
+                L(L"人聲音量 (%)", L"Voice Volume (%)", L"ボイス音量 (%)")
+            };
+            const int volVals[4]{snap.soundImpact, snap.soundWet, snap.soundClimax, snap.soundVoiceVol};
+            for (int vi = 0; vi < 4; ++vi) {
+                Row sl;
+                sl.label = volLabels[vi];
+                sl.slider = true;
+                sl.action = Action::SoundSetVolume;
+                sl.index = vi;
+                sl.value = float(volVals[vi]);
+                sl.low = 0.f;
+                sl.high = 100.f;
+                sl.step = 5.f;
+                sl.depth = 1;
+                rows.push_back(std::move(sl));
+            }
+            {
+                Row sl;
+                sl.label = L(L"高潮閾值 (倍)", L"Climax Threshold (x)", L"絶頂しきい値 (倍)");
+                sl.slider = true;
+                sl.action = Action::SoundSetThreshold;
+                sl.value = snap.soundThreshold;
+                sl.low = 0.5f;
+                sl.high = 2.0f;
+                sl.step = 0.1f;
+                sl.depth = 1;
+                rows.push_back(std::move(sl));
+            }
+            AddRow(snap.soundAutoClimax
+                       ? L(L"☑ 無插入自動累積高潮與呻吟", L"☑ Auto Climax/Moan Without Insert", L"☑ 挿入なしで自動絶頂・喘ぎ")
+                       : L(L"☐ 無插入自動累積高潮與呻吟", L"☐ Auto Climax/Moan Without Insert", L"☐ 挿入なしで自動絶頂・喘ぎ"),
+                   Action::SoundToggleAutoClimax, 0, 0.f, 1);
+            int pct = std::clamp(int(std::lround(snap.pleasureProgress * 100.f)), 0, 100);
+            std::wstring meterText = snap.pleasureInBurst
+                ? std::wstring(L(L"狀態：高潮爆發中 (100%)", L"Status: Climax Burst (100%)", L"状態：絶頂中 (100%)"))
+                : (std::wstring(L(L"快感累積：", L"Pleasure Gauge: ", L"快感ゲージ：")) + std::to_wstring(pct) + L"%");
+            AddNotice(meterText, 1);
+        }
+
         if (AddSection("secPresets", L(L"互動預設", L"Interaction Presets", L"インタラクションプリセット"))) {
             AddRow(snap.allowReuse ? L(L"☑ 啟用角色動畫互用", L"☑ Allow Cross-Character Reuse", L"☑ 他キャラでのアニメ流用を許可")
                                    : L(L"☐ 啟用角色動畫互用", L"☐ Allow Cross-Character Reuse", L"☐ 他キャラでのアニメ流用を許可"), Action::PairToggleReuse);
@@ -661,14 +756,21 @@ void BuildRows() {
         }
     } else if (currentPage == 4) {
         // Page 4: Character Spawn, Master Character (Ryu MMD), Skin Binding & Whitelist
+        if (!snap.hasConnected) {
+            AddNotice(L(L"[請連接遊戲接口] 請先點擊上方「連接遊戲接口」後再使用角色生成功能。",
+                        L"[Connect API] Please click \"Connect API\" above before spawning characters.",
+                        L"[API 接続が必要です] 先に上の「API 接続」をクリックしてからキャラ生成を使用してください。"));
+        }
         if (AddSection("secMaster", L(L"互動主控角色 (Ryu MMD)", L"Master Character (Ryu MMD)", L"主操作キャラクター (Ryu MMD)"))) {
             AddPairRow(L(L"生成主控 (Ryu)", L"Spawn Master (Ryu)", L"主操作を生成 (Ryu)"), Action::SpawnMasterRyu,
                        L(L"移除主控角色", L"Remove Master", L"主操作を削除"), Action::RemoveMasterRyu);
+            rows.back().leftDisabled = !snap.hasConnected;
             rows.back().rightDisabled = !snap.masterSpawned;
-            AddNotice(Wide(snap.masterStatus));
+            AddNotice(snap.hasConnected ? Wide(snap.masterStatus) : L(L"請連接遊戲接口", L"Please connect game API", L"ゲーム API に接続してください"));
         }
         if (AddSection("secSpawn", L(L"角色生成與時裝綁定（自動從磁碟載入）", L"Spawn Character & Skin Binding", L"キャラ生成＆スキン紐付け（自動読込）"))) {
             AddRow(L(L"更新角色清單（記憶體＋磁碟）", L"Refresh Characters (RAM + Disk)", L"キャラ一覧を更新（メモリ＋ディスク）"), Action::SpawnScanTemplates);
+            rows.back().disabled = !snap.hasConnected;
             std::string curBase = snap.spawnSelected.empty() ? "" : GflRoster::BaseCharacterKey(snap.spawnSelected);
             std::wstring baseLabel = curBase.empty() ? L(L"請先選擇", L"Select", L"選択してください") : Wide(GflRoster::BaseCharacterLabel(curBase));
             std::wstring skinLabel = snap.spawnSelected.empty() ? L(L"—", L"—", L"—") : Wide(GflRoster::SkinLabel(snap.spawnSelected));
@@ -683,11 +785,11 @@ void BuildRows() {
             rows.back().rightDisabled = (skinCount <= 1);
             AddPairRow(L(L"生成角色（鏡頭前）", L"Spawn in Front", L"カメラ前に生成"), Action::SpawnCreate,
                        L(L"移到鏡頭正前方", L"Move to Camera", L"カメラ正面へ移動"), Action::SpawnMoveToCamera);
-            rows.back().leftDisabled = snap.spawnSelected.empty();
+            rows.back().leftDisabled = !snap.hasConnected || snap.spawnSelected.empty();
             rows.back().rightDisabled = snap.spawnedIdentity.empty();
             AddRow(L(L"移除生成角色", L"Remove Spawned Character", L"生成キャラを削除"), Action::SpawnRemove);
             rows.back().disabled = snap.spawnedIdentity.empty();
-            AddNotice(Wide(snap.spawnStatus));
+            AddNotice(snap.hasConnected ? Wide(snap.spawnStatus) : L(L"請連接遊戲接口", L"Please connect game API", L"ゲーム API に接続してください"));
             AddNotice(L(L"右側選擇時裝即自動綁定至該母模型；其他選單只列母模型名稱並依綁定時裝生成。",
                         L"Choosing a skin binds it to the base character; other menus list base names only.",
                         L"右で衣装を選ぶとベースキャラに紐付けられ、他メニューも紐付け済み衣装で生成されます。"));
@@ -991,6 +1093,56 @@ void ApplySlider(float val) {
     }
 }
 
+constexpr wchar_t MarkerClass[] = L"GFL2.AnimationImporter.AttachmentMarker";
+constexpr COLORREF MarkerKeyColor = RGB(1, 0, 1);
+
+LRESULT CALLBACK AttachmentMarkerProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(wnd, &ps);
+        RECT rc{};
+        GetClientRect(wnd, &rc);
+        Fill(dc, rc, MarkerKeyColor);
+        HBRUSH halo = CreateSolidBrush(RGB(15, 44, 27));
+        HBRUSH core = CreateSolidBrush(RGB(62, 255, 110));
+        HGDIOBJ oldBrush = SelectObject(dc, halo);
+        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, 0, 0, rc.right, rc.bottom);
+        SelectObject(dc, core);
+        Ellipse(dc, 2, 2, rc.right - 2, rc.bottom - 2);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(halo);
+        DeleteObject(core);
+        EndPaint(wnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(wnd, msg, w, l);
+}
+
+void HideAttachmentMarker() {
+    if (markerWnd && IsWindow(markerWnd) && IsWindowVisible(markerWnd)) {
+        ShowWindow(markerWnd, SW_HIDE);
+    }
+}
+
+void UpdateAttachmentMarker(const RECT& client, POINT origin) {
+    if (!markerWnd || !IsWindow(markerWnd)) return;
+    if (!snap.attachMarkerVisible || client.right <= 0 || client.bottom <= 0) {
+        HideAttachmentMarker();
+        return;
+    }
+    constexpr int size = 16;
+    int sx = origin.x + int(std::lround(snap.attachMarkerX * float(client.right))) - size / 2;
+    int sy = origin.y + int(std::lround((1.f - snap.attachMarkerY) * float(client.bottom))) - size / 2;
+    SetWindowLongPtrW(markerWnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerWnd));
+    SetWindowPos(markerWnd, HWND_TOP, sx, sy, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(markerWnd, nullptr, FALSE);
+}
+
 void Tick(HWND wnd) {
     if (closing || modalOpen) return;
     if (readSnapshot) {
@@ -1022,18 +1174,23 @@ void Tick(HWND wnd) {
     if (!visible || !ownerWnd || !ourProc || IsIconic(ownerWnd)) {
         if (editing) SetExpanded(wnd, false);
         ShowWindow(wnd, SW_HIDE);
+        HideAttachmentMarker();
         return;
     }
 
     RECT client{};
     POINT origin{};
-    if (!GetClientRect(ownerWnd, &client) || !ClientToScreen(ownerWnd, &origin)) return;
+    if (!GetClientRect(ownerWnd, &client) || !ClientToScreen(ownerWnd, &origin)) {
+        HideAttachmentMarker();
+        return;
+    }
     panelHeight = expanded ? std::max(240, std::min(780, int(client.bottom) - 24)) : 44;
     panelWidth = expanded ? std::max(360, std::min(520, int(client.right) - 24)) : 210;
     SetWindowLongPtrW(wnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerWnd));
     int x = origin.x + std::clamp(int(client.right) - panelWidth - offsetX, 0, std::max(0, int(client.right) - panelWidth));
     int y = origin.y + std::clamp(offsetY, 0, std::max(0, int(client.bottom) - panelHeight));
     SetWindowPos(wnd, HWND_TOP, x, y, panelWidth, panelHeight, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    UpdateAttachmentMarker(client, origin);
     if (editing) {
         ClipCursor(nullptr);
         SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
@@ -1295,6 +1452,42 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
             if (chosen > 0 && chosen <= choices.size() && executeCmd) {
                 executeCmd({Action::MasterSelectMotion, 0, 0.f, choices[chosen - 1].first});
             }
+        } else if (act == Action::AttachSetTarget && idx == -1) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* targetLabels[5]{
+                L(L"關閉 (Off)", L"Off", L"オフ (Off)"),
+                L(L"嘴部 (Mouth)", L"Mouth", L"口 (Mouth)"),
+                L(L"骨盆 (Pelvis)", L"Pelvis", L"骨盤 (Pelvis)"),
+                L(L"左手 (Left Hand)", L"Left Hand", L"左手 (Left Hand)"),
+                L(L"右手 (Right Hand)", L"Right Hand", L"右手 (Right Hand)")
+            };
+            for (int k = 0; k < 5; ++k) {
+                AppendMenuW(menu, MF_STRING | (snap.attachTarget == k ? MF_CHECKED : 0), k + 1, targetLabels[k]);
+            }
+            POINT pt{16, row.y + row.rowHeight};
+            ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 5 && executeCmd) {
+                executeCmd({Action::AttachSetTarget, int(chosen - 1)});
+            }
+        } else if (act == Action::SoundSelectVoice && idx == -1) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* voiceLabels[3]{
+                L(L"關閉 (Off)", L"Off", L"オフ (Off)"),
+                L(L"輕柔 (Light)", L"Light", L"ライト (Light)"),
+                L(L"深沉 (Deep)", L"Deep", L"ディープ (Deep)")
+            };
+            for (int k = 0; k < 3; ++k) {
+                AppendMenuW(menu, MF_STRING | (snap.soundVoice == k ? MF_CHECKED : 0), k + 1, voiceLabels[k]);
+            }
+            POINT pt{16, row.y + row.rowHeight};
+            ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 3 && executeCmd) {
+                executeCmd({Action::SoundSelectVoice, int(chosen - 1)});
+            }
         } else if (act == Action::SlotTrigger && idx == -1) {
             selectedSlot = (selectedSlot + 1) % 9;
         } else if (act == Action::SlotAssign) {
@@ -1497,14 +1690,29 @@ DWORD WINAPI PanelThread(void*) {
     cls.lpszClassName = L"GFL2.AnimationImporter.Panel";
     RegisterClassExW(&cls);
 
+    WNDCLASSEXW mcls{sizeof(mcls)};
+    mcls.hInstance = moduleInst;
+    mcls.lpfnWndProc = AttachmentMarkerProc;
+    mcls.lpszClassName = MarkerClass;
+    RegisterClassExW(&mcls);
+
     fontRegular = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
     fontTitle = CreateFontW(-18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
     fontNote = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
 
+    markerWnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                                MarkerClass, L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, moduleInst, nullptr);
+    if (markerWnd) SetLayeredWindowAttributes(markerWnd, MarkerKeyColor, 0, LWA_COLORKEY);
+
     HWND wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.lpszClassName, L"GFL2 Animation Importer",
                                WS_POPUP, 0, 0, 210, 44, nullptr, nullptr, moduleInst, nullptr);
     panelWnd = wnd;
-    if (!wnd) return 1;
+    if (!wnd) {
+        if (markerWnd && IsWindow(markerWnd)) DestroyWindow(markerWnd);
+        markerWnd = nullptr;
+        UnregisterClassW(MarkerClass, moduleInst);
+        return 1;
+    }
     SetTimer(wnd, 1, 80, nullptr);
     MSG msg{};
     while (!closing && GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -1512,8 +1720,11 @@ DWORD WINAPI PanelThread(void*) {
         DispatchMessageW(&msg);
     }
     if (editing) SetExpanded(wnd, false);
+    if (markerWnd && IsWindow(markerWnd)) DestroyWindow(markerWnd);
+    markerWnd = nullptr;
     if (IsWindow(wnd)) DestroyWindow(wnd);
     DeleteObject(fontRegular); DeleteObject(fontTitle); DeleteObject(fontNote);
+    UnregisterClassW(MarkerClass, moduleInst);
     UnregisterClassW(cls.lpszClassName, moduleInst);
     return 0;
 }

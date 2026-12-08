@@ -88,6 +88,15 @@ enum class Action {
     ModularReloadMeshes,
     WhitelistToggle,
     WhitelistSave,
+    // Penis Attachment (Ryu MMD)
+    AttachSetTarget,
+    AttachSetOffset,
+    AttachResetOffset,
+    // Interaction Audio (EAI XAudio2)
+    SoundSetVolume,
+    SoundSelectVoice,
+    SoundToggleAutoClimax,
+    SoundSetThreshold,
     UiLangSet,
     UiMode
 };
@@ -219,7 +228,7 @@ struct Snapshot {
 
     // Free camera
     bool freeCamEnabled = false;
-    bool freeCamHideUi = false;
+    bool freeCamHideUi = true;
     int freeCamHotkey = 'X'; // Default X
     std::string freeCamStatus = "自由相機已關閉";
 
@@ -239,6 +248,26 @@ struct Snapshot {
     bool masterSpawned = false;
     std::string masterStatus = "未生成主控角色 (Ryu MMD)";
     std::vector<ModularPartSlotInfo> modularSlots;
+
+    // Penis Attachment (Ryu MMD)
+    int attachTarget = 0; // 0=Off, 1=Mouth, 2=Pelvis, 3=LeftHand, 4=RightHand
+    std::array<std::array<float, 3>, 4> attachOffsets{}; // cm: [Mouth, Pelvis, LeftHand, RightHand][X,Y,Z]
+    std::string attachStatus = "吸附未啟用";
+    bool attachFollowing = false;
+    bool attachMarkerVisible = false;
+    float attachMarkerX = 0.f; // viewport 0..1 (left -> right)
+    float attachMarkerY = 0.f; // viewport 0..1 (bottom -> top)
+
+    // Interaction Audio (EAI XAudio2)
+    int soundImpact = 100;
+    int soundWet = 100;
+    int soundClimax = 100;
+    int soundVoiceVol = 100;
+    int soundVoice = 1; // 0=Off, 1=Light, 2=Deep
+    float soundThreshold = 1.0f;
+    bool soundAutoClimax = false;
+    float pleasureProgress = 0.f;
+    bool pleasureInBurst = false;
 };
 
 using ReadFn = Snapshot(*)();

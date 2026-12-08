@@ -27,6 +27,8 @@
 #include "bone_settings.h"
 #include "animation_clip.h"
 #include "paired_presets.h"
+#include "penis_attachment.h"
+#include "interaction_audio.h"
 #include "free_camera.h"
 #include "external_models.h"
 #include "character_roster.h"
@@ -285,7 +287,8 @@ struct Methods {
     // Optional methods
     Method getCompsInChildren = nullptr;
     Method smrSharedMesh = nullptr, smrBones = nullptr, smrSetUpdateOffscreen = nullptr, meshBindposes = nullptr, meshVertCount = nullptr;
-    Method cameraMain = nullptr, camCullingMask = nullptr, camTargetTex = nullptr, camDepth = nullptr;
+    Method smrGetBlendWeight = nullptr, smrSetBlendWeight = nullptr, meshBlendCount = nullptr, meshBlendName = nullptr;
+    Method cameraMain = nullptr, camCullingMask = nullptr, camTargetTex = nullptr, camDepth = nullptr, camWorldToViewport = nullptr;
     Method canvasEnabled = nullptr, canvasSetEnabled = nullptr;
     Method resFindAll = nullptr, objInstantiate = nullptr, objDestroy = nullptr, objDontDestroy = nullptr;
     Method goSetActive = nullptr, goActiveInHierarchy = nullptr, goTransform = nullptr, goGetComponent = nullptr, goGetComponents = nullptr;
@@ -362,16 +365,21 @@ struct Methods {
             smrSharedMesh = api.TryGet(smr, "get_sharedMesh", 0);
             smrBones = api.TryGet(smr, "get_bones", 0);
             smrSetUpdateOffscreen = api.TryGet(smr, "set_updateWhenOffscreen", 1);
+            smrGetBlendWeight = api.TryGet(smr, "GetBlendShapeWeight", 1);
+            smrSetBlendWeight = api.TryGet(smr, "SetBlendShapeWeight", 2);
         }
         if (auto mesh = api.Class("UnityEngine", "Mesh")) {
             meshBindposes = api.TryGet(mesh, "get_bindposes", 0);
             meshVertCount = api.TryGet(mesh, "get_vertexCount", 0);
+            meshBlendCount = api.TryGet(mesh, "get_blendShapeCount", 0);
+            meshBlendName = api.TryGet(mesh, "GetBlendShapeName", 1);
         }
         if (auto cam = api.Class("UnityEngine", "Camera")) {
             cameraMain = api.TryGet(cam, "get_main", 0);
             camCullingMask = api.TryGet(cam, "get_cullingMask", 0);
             camTargetTex = api.TryGet(cam, "get_targetTexture", 0);
             camDepth = api.TryGet(cam, "get_depth", 0);
+            camWorldToViewport = api.TryGet(cam, "WorldToViewportPoint", 1);
             cameraType = api.il2cpp_type_get_object(api.il2cpp_class_get_type(cam));
         }
         if (auto canvas = api.Class("UnityEngine", "Canvas")) {
@@ -674,13 +682,54 @@ Handle masterGo, masterAnim;
 std::vector<Handle> masterKeepObjs;
 std::string masterStatus = "未生成主控角色 (Ryu MMD)";
 
+// Penis Attachment (Ryu MMD bone-driven)
+struct PenisAttachRuntime {
+    GflAttach::Target target = GflAttach::Target::Off;
+    GflAttach::Offsets offsets{};
+    std::string status = "吸附未啟用";
+    bool following = false;
+    bool insertedDuringPlayback = false;
+    bool rootTouching = false;
+    Quat followRotation{};
+    GflAttach::LipOpening lips{};
+
+    size_t ryuBaseIdx = size_t(-1);
+    size_t ryuTipIdx = size_t(-1);
+
+    struct FaceShape {
+        Handle renderer;
+        Handle mesh;
+        int index = -1;
+        float base = 0.f;
+        float written = 0.f;
+        bool changed = false;
+    };
+    std::vector<FaceShape> faceShapes;
+    int boundActorId = 0;
+    bool shapesBound = false;
+
+    Handle jawTf;
+    Quat jawBaseRot{};
+    Quat jawWrittenRot{};
+    bool jawWrote = false;
+
+    ULONGLONG markerExpires = 0;
+    bool markerVisible = false;
+    float markerVpX = 0.f;
+    float markerVpY = 0.f;
+} penisAttach;
+
+GflAudio::Settings soundSettings;
+GflAudio::PleasureMeter pleasureMeter;
+GflAudio::Engine interactionAudio;
+
 // Freecam state
 GflFreeCamera::View freeCamView;
 GflFreeCamera::RawInputGate freeCamInput;
 Handle freeCamCamera, freeCamTransform;
 Vec freeCamSavedPos{}, freeCamWrittenPos{};
 Quat freeCamSavedRot{}, freeCamWrittenRot{};
-bool freeCamEnabled = false, freeCamWrote = false, freeCamHideUi = false;
+bool freeCamEnabled = false, freeCamWrote = false, freeCamHideUi = true;
 int freeCamHotkey = 'X';
 bool prevFreeCamKey = false, prevEscKey = false;
 std::array<bool, 9> prevNumpadKeys{};
@@ -766,6 +815,18 @@ void LoadClipsAndPresets() {
         extScan = GflExternalModels::ScanModsFolder(ModsDir());
         extStatus = "已掃描 " + std::to_string(extScan.mods.size()) + " 個外部模型";
         uiLang = GflUserPaths::LoadUiLang(home);
+        interactionAudio.SetAudioRoot(home / L"audio");
+        {
+            fs::path sf = GflUserPaths::UserDataDir(home) / L"sound_settings.json";
+            if (fs::is_regular_file(sf)) {
+                try {
+                    std::ifstream in(sf, std::ios::binary);
+                    nlohmann::json sj;
+                    in >> sj;
+                    soundSettings.Read(sj);
+                } catch (...) {}
+            }
+        }
         Log("Loaded " + std::to_string(clips.size()) + " clips, " + std::to_string(presetLib.pairs.size()) +
             " pairs, " + std::to_string(extScan.mods.size()) + " external mods");
     } catch (const std::exception& ex) {
@@ -1187,6 +1248,7 @@ void StopFreeCamera(const std::string& reason = "自由相機已關閉") {
     freeCamCamera = Handle();
     freeCamTransform = Handle();
     freeCamStatus = reason;
+    GflPanel::Show(true);
 }
 
 Obj FindActiveCamera();
@@ -1216,6 +1278,7 @@ void BeginFreeCamera() {
     freeCamInput.enabled = true;
     freeCamInput.blocked = true;
     PumpFreecamUi();
+    GflPanel::Show(false);
     freeCamStatus = "自由相機已啟用 (WASD/EQ + 右鍵轉視角)";
 }
 
@@ -1815,6 +1878,462 @@ void ApplyMasterPose(float dt) {
     }
 }
 
+void ReleaseMouthFaceLayer() {
+    for (auto& shape : penisAttach.faceShapes) {
+        if (!shape.changed) continue;
+        shape.changed = false;
+        Obj ren = shape.renderer.Get();
+        Obj mesh = shape.mesh.Get();
+        if (!Alive(ren) || !Alive(mesh) || !m.smrSharedMesh || !m.smrGetBlendWeight || !m.smrSetBlendWeight) continue;
+        if (api.Call(m.smrSharedMesh, ren) != mesh) continue;
+        void* getArgs[]{&shape.index};
+        float cur = api.Value<float>(m.smrGetBlendWeight, ren, getArgs);
+        if (std::isfinite(cur) && std::abs(cur - shape.written) < 0.05f) {
+            void* setArgs[]{&shape.index, &shape.base};
+            api.Call(m.smrSetBlendWeight, ren, setArgs);
+        }
+    }
+    if (penisAttach.jawWrote) {
+        Obj jtf = penisAttach.jawTf.Get();
+        if (Alive(jtf)) {
+            Quat cur = api.Value<Quat>(m.localRot, jtf);
+            if (Valid(cur) && Same(cur, penisAttach.jawWrittenRot)) {
+                void* args[]{&penisAttach.jawBaseRot};
+                api.Call(m.setLocalRot, jtf, args);
+            }
+        }
+        penisAttach.jawWrote = false;
+    }
+}
+
+void ResetPenisAttachmentBinding() {
+    ReleaseMouthFaceLayer();
+    penisAttach.following = false;
+    penisAttach.insertedDuringPlayback = false;
+    penisAttach.rootTouching = false;
+    penisAttach.followRotation = {};
+    penisAttach.lips = {};
+    penisAttach.ryuBaseIdx = size_t(-1);
+    penisAttach.ryuTipIdx = size_t(-1);
+    penisAttach.faceShapes.clear();
+    penisAttach.boundActorId = 0;
+    penisAttach.shapesBound = false;
+    penisAttach.jawTf = Handle();
+}
+
+void BindDollMouthShapes(Obj partnerAnim) {
+    penisAttach.faceShapes.clear();
+    penisAttach.boundActorId = selectedActorId;
+    penisAttach.shapesBound = true;
+    if (!Alive(partnerAnim) || !m.getCompsInChildren || !m.smrType || !m.smrSharedMesh ||
+        !m.meshBlendCount || !m.meshBlendName || !m.smrGetBlendWeight || !m.smrSetBlendWeight)
+        return;
+    bool includeInactive = true;
+    void* args[]{m.smrType, &includeInactive};
+    Obj arr = api.Call(m.getCompsInChildren, partnerAnim, args);
+    if (!arr) return;
+    size_t n = static_cast<size_t>(*reinterpret_cast<uintptr_t*>(static_cast<char*>(arr) + 24));
+    if (n == 0 || n > 4096) return;
+    auto** elems = reinterpret_cast<Obj*>(static_cast<char*>(arr) + 32);
+    for (size_t i = 0; i < n && i < 256; ++i) {
+        Obj ren = elems[i];
+        if (!Alive(ren)) continue;
+        Obj mesh = api.Call(m.smrSharedMesh, ren);
+        if (!Alive(mesh)) continue;
+        int count = api.Value<int>(m.meshBlendCount, mesh);
+        if (count < 1 || count > 512) continue;
+        int best = -1, priority = 0;
+        for (int j = 0; j < count; ++j) {
+            void* ia[]{&j};
+            std::string name = api.String(api.Call(m.meshBlendName, mesh, ia));
+            std::string key = Normalize(name);
+            int rank = 0;
+            if (key == "jawopen" || key == "facsjawopen") rank = 4;
+            else if (key == "mouthopen" || key == "moutha" || key == "lipopen" || key == "mouth_a") rank = 3;
+            else if (key == "visemeaa" || key == "visemea" || key == "a" || key == "aa") rank = 2;
+            else if (key.find("mouthopen") != std::string::npos || key.find("jawopen") != std::string::npos) rank = 1;
+            if (rank > priority) { best = j; priority = rank; }
+        }
+        if (best >= 0) {
+            PenisAttachRuntime::FaceShape fs{};
+            fs.renderer = Handle(ren);
+            fs.mesh = Handle(mesh);
+            fs.index = best;
+            penisAttach.faceShapes.push_back(std::move(fs));
+        }
+    }
+}
+
+Obj FindDollBoneForAttach(Obj partnerAnim, std::initializer_list<const char*> names, int humanBoneId = -1) {
+    for (const char* n : names) {
+        auto it = boneByNameLower.find(n);
+        if (it == boneByNameLower.end()) it = boneByNameLower.find(Normalize(n));
+        if (it != boneByNameLower.end()) {
+            Obj tf = scannedBones[it->second].transform.Get();
+            if (Alive(tf)) return tf;
+        }
+    }
+    if (humanBoneId >= 0 && Alive(partnerAnim) && api.Value<bool>(m.human, partnerAnim)) {
+        void* ba[]{&humanBoneId};
+        Obj tf = api.Call(m.bone, partnerAnim, ba);
+        if (Alive(tf)) return tf;
+    }
+    return nullptr;
+}
+
+bool ResolveRyuShaftBones() {
+    auto findMaster = [&](std::initializer_list<const char*> names) -> size_t {
+        for (const char* n : names) {
+            auto it = masterBoneByNameLower.find(n);
+            if (it == masterBoneByNameLower.end()) it = masterBoneByNameLower.find(Normalize(n));
+            if (it != masterBoneByNameLower.end()) {
+                if (Alive(masterBones[it->second].transform.Get())) return it->second;
+            }
+        }
+        return size_t(-1);
+    };
+    if (penisAttach.ryuBaseIdx >= masterBones.size() || !Alive(masterBones[penisAttach.ryuBaseIdx].transform.Get())) {
+        penisAttach.ryuBaseIdx = findMaster({"左ス前１", "右ス前１"});
+    }
+    if (penisAttach.ryuTipIdx >= masterBones.size() || !Alive(masterBones[penisAttach.ryuTipIdx].transform.Get())) {
+        penisAttach.ryuTipIdx = findMaster({"左ス前先", "右ス前先", "左ス前３", "右ス前３"});
+    }
+    return penisAttach.ryuBaseIdx < masterBones.size() && penisAttach.ryuTipIdx < masterBones.size();
+}
+
+void ProjectAttachmentMarker(Vec worldAnchor) {
+    if (!GflAttach::MarkerVisible(GetTickCount64(), penisAttach.markerExpires) || !Finite(worldAnchor) || !m.camWorldToViewport)
+        return;
+    Obj cam = Alive(freeCamCamera.Get()) ? freeCamCamera.Get() : (m.cameraMain ? api.Call(m.cameraMain) : nullptr);
+    if (!Alive(cam)) return;
+    void* vpArgs[]{&worldAnchor};
+    Vec vp = api.Value<Vec>(m.camWorldToViewport, cam, vpArgs);
+    if (Finite(vp) && vp.z > 0.f && vp.x >= 0.f && vp.x <= 1.f && vp.y >= 0.f && vp.y <= 1.f) {
+        penisAttach.markerVisible = true;
+        penisAttach.markerVpX = vp.x;
+        penisAttach.markerVpY = vp.y;
+    }
+}
+
+void SaveSoundSettings() {
+    try {
+        fs::path dir = GflUserPaths::UserDataDir(home);
+        fs::create_directories(dir);
+        std::ofstream out(dir / L"sound_settings.json", std::ios::binary | std::ios::trunc);
+        out << soundSettings.Encode().dump(2);
+    } catch (const std::exception& ex) {
+        Log(std::string("SaveSoundSettings failed: ") + ex.what());
+    }
+}
+
+void PumpPenisAttachment(float dt) {
+    using namespace GflAttach;
+    penisAttach.insertedDuringPlayback = false;
+    penisAttach.markerVisible = false;
+    const bool audioPlaying = (playing && !paused) || (masterPlaying && !masterPaused);
+    if (penisAttach.target == Target::Off) {
+        interactionAudio.UpdateMouthAudio(false, soundSettings);
+        if (penisAttach.following || penisAttach.jawWrote || !penisAttach.faceShapes.empty()) {
+            ResetPenisAttachmentBinding();
+        }
+        penisAttach.status = "吸附未啟用";
+        return;
+    }
+    Obj mAnim = masterAnim.Get();
+    if (!Alive(mAnim)) {
+        penisAttach.following = false;
+        penisAttach.followRotation = {};
+        penisAttach.status = "等待生成主控角色 (Ryu MMD)";
+        return;
+    }
+    if (masterBones.empty()) ScanMasterBones();
+    if (!ResolveRyuShaftBones()) {
+        penisAttach.following = false;
+        penisAttach.followRotation = {};
+        penisAttach.status = "找不到 Ryu 陰莖骨架 (左ス前１ / 左ス前先)";
+        return;
+    }
+    Obj partnerAnim = FindSelectedAnimator();
+    if (!Alive(partnerAnim) || partnerAnim == mAnim) {
+        penisAttach.following = false;
+        penisAttach.followRotation = {};
+        penisAttach.status = "請在頂部選擇目標角色（不可為主控 Ryu）";
+        return;
+    }
+    if (scannedBones.empty()) ScanBonesForSelected();
+    Obj partnerRootTf = api.Call(m.transform, partnerAnim);
+    if (!Alive(partnerRootTf)) {
+        penisAttach.following = false;
+        penisAttach.status = "目標角色姿勢已失效";
+        return;
+    }
+
+    Obj baseTf = masterBones[penisAttach.ryuBaseIdx].transform.Get();
+    Obj tipTf = masterBones[penisAttach.ryuTipIdx].transform.Get();
+    Obj parentTf = api.Call(m.parent, baseTf);
+    if (!Alive(baseTf) || !Alive(tipTf) || !Alive(parentTf)) {
+        penisAttach.following = false;
+        penisAttach.status = "Ryu 骨架姿勢已失效";
+        return;
+    }
+
+    const Probe probe{api.Value<Vec>(m.position, baseTf), api.Value<Vec>(m.position, tipTf)};
+    const Quat parentWorldRot = Unit(api.Value<Quat>(m.rotation, parentTf));
+    const Quat baseWorldRot = Unit(api.Value<Quat>(m.rotation, baseTf));
+    if (!Finite(probe.base) || !Finite(probe.tip) || !Valid(parentWorldRot) || !Valid(baseWorldRot)) {
+        penisAttach.following = false;
+        penisAttach.status = "Ryu 座標計算無效";
+        return;
+    }
+
+    const float step = (std::isfinite(dt) && dt > 0.f) ? (1.f - std::exp(-24.f * std::min(dt, 0.05f))) : 0.f;
+    const Offset& offset = penisAttach.offsets[static_cast<size_t>(penisAttach.target) - 1];
+    const Quat bodyRot = Unit(api.Value<Quat>(m.rotation, partnerRootTf));
+    const Vec bodyForward = Valid(bodyRot) ? Rotate(bodyRot, {0.f, 0.f, 1.f}) : Vec{0.f, 0.f, 1.f};
+
+    auto applyFollowRotation = [&]() {
+        const Quat& r = penisAttach.followRotation;
+        if (r.x * r.x + r.y * r.y + r.z * r.z > 1e-7f) {
+            Quat newLocal = ComputeBoneLocalRotation(parentWorldRot, baseWorldRot, r);
+            if (Valid(newLocal)) {
+                void* args[]{&newLocal};
+                api.Call(m.setLocalRot, baseTf, args);
+                masterBones[penisAttach.ryuBaseIdx].lastRot = newLocal;
+                masterBones[penisAttach.ryuBaseIdx].wroteRot = true;
+            }
+        }
+    };
+
+    if (penisAttach.target != Target::Mouth) {
+        interactionAudio.UpdateMouthAudio(false, soundSettings);
+        penisAttach.lips = {};
+        Vec anchor{}, audioAnchor{};
+        bool valid = false;
+        const bool pelvic = (penisAttach.target == Target::Pelvis);
+        if (pelvic) {
+            Obj lThigh = FindDollBoneForAttach(partnerAnim, {"bip001_l_thigh", "hip_l", "thigh_l", "l_thigh", "leftupleg"}, 1);
+            Obj rThigh = FindDollBoneForAttach(partnerAnim, {"bip001_r_thigh", "hip_r", "thigh_r", "r_thigh", "rightupleg"}, 2);
+            Obj spine = FindDollBoneForAttach(partnerAnim, {"bip001_spine", "spine_m", "spine1_m", "spine"}, 7);
+            if (Alive(lThigh) && Alive(rThigh) && Alive(spine)) {
+                Axes axes{};
+                if (PelvicAnchor(api.Value<Vec>(m.position, lThigh), api.Value<Vec>(m.position, rThigh),
+                                 api.Value<Vec>(m.position, spine), bodyForward, audioAnchor, &axes)) {
+                    anchor = OffsetAnchor(audioAnchor, axes, offset);
+                    valid = Finite(anchor);
+                }
+            }
+            if (!valid) {
+                penisAttach.following = false;
+                penisAttach.followRotation = {};
+                penisAttach.status = "目標角色缺少骨盆定位骨架";
+                return;
+            }
+        } else {
+            const bool isLeft = (penisAttach.target == Target::LeftHand);
+            Obj hand = isLeft
+                ? FindDollBoneForAttach(partnerAnim, {"bip001_l_hand", "wrist_l", "hand_l", "l_hand", "lefthand"}, 17)
+                : FindDollBoneForAttach(partnerAnim, {"bip001_r_hand", "wrist_r", "hand_r", "r_hand", "righthand"}, 18);
+            Obj middle = isLeft
+                ? FindDollBoneForAttach(partnerAnim, {"bip001_l_finger2", "middlefinger1_l", "middle1_l", "finger_middle_l"}, 30)
+                : FindDollBoneForAttach(partnerAnim, {"bip001_r_finger2", "middlefinger1_r", "middle1_r", "finger_middle_r"}, 45);
+            Obj indexF = isLeft
+                ? FindDollBoneForAttach(partnerAnim, {"bip001_l_finger1", "indexfinger1_l", "index1_l", "finger_index_l"}, 27)
+                : FindDollBoneForAttach(partnerAnim, {"bip001_r_finger1", "indexfinger1_r", "index1_r", "finger_index_r"}, 42);
+            Obj littleF = isLeft
+                ? FindDollBoneForAttach(partnerAnim, {"bip001_l_finger4", "pinkyfinger1_l", "pinky1_l", "little1_l", "finger_pinky_l"}, 36)
+                : FindDollBoneForAttach(partnerAnim, {"bip001_r_finger4", "pinkyfinger1_r", "pinky1_r", "little1_r", "finger_pinky_r"}, 51);
+            if (Alive(hand) && Alive(middle)) {
+                Vec wp = api.Value<Vec>(m.position, hand);
+                Vec mp = api.Value<Vec>(m.position, middle);
+                anchor = PalmAnchor(wp, mp);
+                Axes axes{};
+                if (!Alive(indexF) || !Alive(littleF) ||
+                    !PalmAxes(wp, mp, api.Value<Vec>(m.position, indexF), api.Value<Vec>(m.position, littleF), isLeft, axes)) {
+                    Quat hr = Unit(api.Value<Quat>(m.rotation, hand));
+                    axes = {Rotate(hr, {1.f, 0.f, 0.f}), Rotate(hr, {0.f, 1.f, 0.f}), Rotate(hr, {0.f, 0.f, 1.f})};
+                }
+                anchor = OffsetAnchor(anchor, axes, offset);
+                valid = Finite(anchor);
+            }
+            if (!valid) {
+                penisAttach.following = false;
+                penisAttach.followRotation = {};
+                penisAttach.status = isLeft ? "目標角色缺少左手掌骨架" : "目標角色缺少右手掌骨架";
+                return;
+            }
+        }
+
+        const PelvicApproach approach = pelvic ? FollowPelvis(probe, anchor) : PelvicApproach{};
+        ProjectAttachmentMarker(anchor);
+        const FollowGate gate = pelvic ? approach.gate : FollowPoint(probe, anchor, penisAttach.following);
+        penisAttach.following = (gate == FollowGate::Accepted);
+        if (pelvic && penisAttach.following) {
+            penisAttach.followRotation = approach.rotation;
+        } else {
+            const Quat targetRot = penisAttach.following ? AimRotation(probe.tip - probe.base, anchor - probe.base) : Quat{};
+            penisAttach.followRotation = Blend(penisAttach.followRotation, targetRot, step);
+        }
+        applyFollowRotation();
+
+        const Vec aimedTip = RotateAround(probe.base, penisAttach.followRotation, probe.tip);
+        if (pelvic) {
+            penisAttach.insertedDuringPlayback = audioPlaying && CrossesPelvicAnchor({probe.base, aimedTip}, anchor);
+            float rootGap = RootSurfaceDistance({probe.base, aimedTip}, audioAnchor);
+            if (EnterRootContact(rootGap, penisAttach.rootTouching) && audioPlaying) {
+                interactionAudio.PlayPelvicImpact(soundSettings);
+            }
+        } else {
+            penisAttach.rootTouching = false;
+        }
+
+        if (pelvic && penisAttach.following && approach.reach > approach.length + 0.01f)
+            penisAttach.status = "定位點超出模型長度，請微調站位或偏移";
+        else if (penisAttach.following)
+            penisAttach.status = pelvic ? "Ryu 軸線已對準骨盆定位點" : "Ryu 末端已追蹤手掌接觸點";
+        else
+            penisAttach.status = "等待 Ryu 靠近吸附點";
+        return;
+    }
+
+    // Mouth mode
+    penisAttach.rootTouching = false;
+    Obj headTf = FindDollBoneForAttach(partnerAnim, {"bip001_head", "head_m", "head"}, 10);
+    Obj neckTf = FindDollBoneForAttach(partnerAnim, {"bip001_neck", "neck_m", "neck"}, 9);
+    if (!Alive(headTf) || !Alive(neckTf)) {
+        penisAttach.following = false;
+        penisAttach.followRotation = {};
+        penisAttach.status = "目標角色缺少頭部／頸部骨架";
+        return;
+    }
+    const Vec headPos = api.Value<Vec>(m.position, headTf);
+    const Vec neckPos = api.Value<Vec>(m.position, neckTf);
+    Vec up = headPos - neckPos;
+    if (!GflAttach::Normalize(up)) {
+        penisAttach.following = false;
+        penisAttach.status = "嘴部方向無效";
+        return;
+    }
+    const Quat headRot = Unit(api.Value<Quat>(m.rotation, headTf));
+    Vec outward = bodyForward - up * Dot(bodyForward, up);
+    if (!GflAttach::Normalize(outward)) outward = Rotate(headRot, {0.f, 0.f, 1.f});
+    if (!GflAttach::Normalize(outward)) return;
+    Vec right = Cross(up, outward);
+    if (!GflAttach::Normalize(right)) return;
+
+    Entrance entrance{};
+    entrance.center = headPos + outward * 0.09f - up * 0.045f;
+    entrance.right = right;
+    entrance.up = up;
+    entrance.outward = outward;
+
+    // Refine with lip/eye bones if the GFL2 doll rig provides them
+    Obj lipUp = FindDollBoneForAttach(partnerAnim, {"lipmupjoint", "lip_m_up", "upperlip_m"});
+    Obj lipDown = FindDollBoneForAttach(partnerAnim, {"lipmdnjoint", "lip_m_dn", "lowerlip_m"});
+    if (Alive(lipUp) && Alive(lipDown)) {
+        Vec uPos = api.Value<Vec>(m.position, lipUp);
+        Vec dPos = api.Value<Vec>(m.position, lipDown);
+        Vec mid = Lerp(uPos, dPos, 0.5f);
+        if (Finite(mid) && Length(mid - headPos) <= 0.25f) {
+            entrance.center = mid;
+            entrance.gap = std::max(0.f, Dot(uPos - dPos, entrance.up));
+            Obj eyeL = FindDollBoneForAttach(partnerAnim, {"eyelfjoint", "eye_l", "bip001_l_eye"}, 21);
+            Obj eyeR = FindDollBoneForAttach(partnerAnim, {"eyertjoint", "eye_r", "bip001_r_eye"}, 22);
+            if (Alive(eyeL) && Alive(eyeR)) {
+                Vec eL = api.Value<Vec>(m.position, eyeL);
+                Vec eR = api.Value<Vec>(m.position, eyeR);
+                Vec lat = eR - eL;
+                Vec eUp = Lerp(eL, eR, 0.5f) - mid;
+                if (GflAttach::Normalize(lat)) {
+                    eUp = eUp - lat * Dot(eUp, lat);
+                    if (GflAttach::Normalize(eUp)) {
+                        Vec out = Cross(lat, eUp);
+                        if (GflAttach::Normalize(out)) {
+                            if (Dot(out, mid - headPos) < 0.f) { out = out * -1.f; lat = lat * -1.f; }
+                            entrance.right = lat;
+                            entrance.up = eUp;
+                            entrance.outward = out;
+                            entrance.gap = std::max(0.f, Dot(uPos - dPos, eUp));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    entrance.center = OffsetAnchor(entrance.center, {entrance.right, entrance.up, entrance.outward}, offset);
+    ProjectAttachmentMarker(entrance.center);
+    Vec desired{};
+    const FollowGate gate = FollowTarget(entrance, probe, penisAttach.following, desired, true);
+    penisAttach.following = (gate == FollowGate::Accepted);
+    const Quat targetRot = penisAttach.following ? AimRotation(probe.tip - probe.base, (probe.tip - probe.base) + desired) : Quat{};
+    penisAttach.followRotation = Blend(penisAttach.followRotation, targetRot, step);
+    applyFollowRotation();
+
+    const Vec aimedTip = RotateAround(probe.base, penisAttach.followRotation, probe.tip);
+    const MouthContactSample sample = SampleMouthContact(entrance, {probe.base, aimedTip});
+    penisAttach.insertedDuringPlayback = audioPlaying && sample.inserted;
+    penisAttach.lips.Step(sample.touching, sample.inserted, sample.thickness, dt);
+    interactionAudio.UpdateMouthAudio(audioPlaying && penisAttach.lips.touching, soundSettings);
+
+    if (penisAttach.following)
+        penisAttach.status = penisAttach.lips.touching ? "Ryu 末端追蹤嘴部（接觸中）" : "Ryu 末端追蹤嘴部";
+    else
+        penisAttach.status = penisAttach.lips.touching ? "嘴部接觸中" : "等待 Ryu 靠近嘴部正面";
+
+    if (penisAttach.lips.opening < 0.002f) return;
+
+    if (!penisAttach.shapesBound || penisAttach.boundActorId != selectedActorId) {
+        BindDollMouthShapes(partnerAnim);
+    }
+    bool appliedShape = false;
+    for (auto& shape : penisAttach.faceShapes) {
+        Obj ren = shape.renderer.Get();
+        Obj mesh = shape.mesh.Get();
+        if (!Alive(ren) || !Alive(mesh) || api.Call(m.smrSharedMesh, ren) != mesh) continue;
+        void* getArgs[]{&shape.index};
+        float baseW = api.Value<float>(m.smrGetBlendWeight, ren, getArgs);
+        if (!std::isfinite(baseW)) continue;
+        shape.base = baseW;
+        shape.written = std::max(baseW, std::clamp(penisAttach.lips.opening / 0.065f, 0.f, 1.f) * 100.f);
+        if (shape.written == baseW) { appliedShape = true; continue; }
+        void* setArgs[]{&shape.index, &shape.written};
+        api.Call(m.smrSetBlendWeight, ren, setArgs);
+        shape.changed = true;
+        appliedShape = true;
+    }
+    if (appliedShape) return;
+
+    // Fallback: rotate Jaw bone if no mouth-open BlendShape exists
+    Obj jawTf = FindDollBoneForAttach(partnerAnim, {"jawjoint", "jaw_m", "bip001_jaw", "jaw", "mandible", "lowerjaw"}, 23);
+    if (!Alive(jawTf)) return;
+    Quat jawWorldRot = Unit(api.Value<Quat>(m.rotation, jawTf));
+    Quat jawLocalBase = Unit(api.Value<Quat>(m.localRot, jawTf));
+    Vec jawPivot = api.Value<Vec>(m.position, jawTf);
+    if (!Valid(jawWorldRot) || !Valid(jawLocalBase) || !Finite(jawPivot)) return;
+    const float lever = std::abs(Dot(entrance.center - jawPivot, entrance.outward));
+    const float halfAngle = JawAngle(penisAttach.lips.opening, entrance.gap, lever) * 0.5f;
+    if (halfAngle < 0.001f) return;
+    Vec localAxis = Rotate(Inverse(jawWorldRot), entrance.right);
+    if (!GflAttach::Normalize(localAxis)) return;
+    Quat delta = Unit({localAxis.x * std::sin(halfAngle), localAxis.y * std::sin(halfAngle),
+                       localAxis.z * std::sin(halfAngle), std::cos(halfAngle)});
+    penisAttach.jawTf = Handle(jawTf);
+    penisAttach.jawBaseRot = jawLocalBase;
+    penisAttach.jawWrittenRot = Unit(jawLocalBase * delta);
+    void* jArgs[]{&penisAttach.jawWrittenRot};
+    api.Call(m.setLocalRot, jawTf, jArgs);
+    penisAttach.jawWrote = true;
+}
+
+void PumpInteractionAudio(float dt) {
+    const bool audioPlaying = (playing && !paused) || (masterPlaying && !masterPaused);
+    const bool interactionActive = audioPlaying && (penisAttach.insertedDuringPlayback || soundSettings.autoClimaxNoInsert);
+    const float activeSpeed = (playing && !paused) ? playbackSpeed : masterSpeed;
+    pleasureMeter.Step(interactionActive, dt, activeSpeed, soundSettings.threshold);
+    interactionAudio.UpdateInteractionVoice(audioPlaying, pleasureMeter.InBurst(), penisAttach.target,
+                                            penisAttach.insertedDuringPlayback, soundSettings, GetTickCount64());
+}
+
 void AcquirePlayAnchor(bool forceCameraFront = false);
 
 GflPresets::Calibration CaptureCurrentCalibration() {
@@ -1830,6 +2349,8 @@ GflPresets::Calibration CaptureCurrentCalibration() {
     c.rangeLoop = rangeLoop;
     c.bones = boneSettings;
     c.masterBones = masterBoneSettings;
+    c.attachmentTarget = penisAttach.target;
+    c.attachmentOffsets = penisAttach.offsets;
     return c;
 }
 
@@ -1842,6 +2363,10 @@ void ApplyCalibration(const GflPresets::Calibration& cal, bool startPlaying) {
     rangeLoop = cal.rangeLoop;
     boneSettings = cal.bones;
     masterBoneSettings = cal.masterBones;
+    penisAttach.target = cal.attachmentTarget;
+    penisAttach.offsets = cal.attachmentOffsets;
+    penisAttach.following = false;
+    penisAttach.followRotation = {};
     playbackTime = cal.rangeLoop ? cal.rangeStart : 0.f;
     if (const auto* clip = FindClip(selectedMotion)) playbackDuration = clip->duration;
     else playbackDuration = 0.f;
@@ -3666,7 +4191,7 @@ void RefreshSpawnedModularSlots() {
     }
 }
 
-void ApplyModularSlotVariant(const std::string& targetSlot, int targetVariant) {
+void ApplyModularSlotVariant(const std::string& targetSlot, int targetVariant, bool persist = true) {
     Obj go = spawnedGo.Get();
     Obj anim = spawnedAnim.Get();
     if (!Alive(go) || !Alive(anim) || !m.getCompsInChildren || !m.smrType || !m.goSetActive) return;
@@ -3732,10 +4257,33 @@ void ApplyModularSlotVariant(const std::string& targetSlot, int targetVariant) {
     }
 
     RefreshSpawnedModularSlots();
-    std::string vLabel = (targetVariant <= 0) ? "隱藏" : ("P" + std::to_string(targetVariant));
-    spawnStatus = "已切換部件 " + (targetSlot.empty() ? "全部" : ModularSlotLabel(targetSlot)) + " → " + vLabel +
-                  " (啟用 " + std::to_string(activated) + " / 隱藏 " + std::to_string(hidden) + ")";
-    statusMessage = spawnStatus;
+    if (persist && !spawnedIdentity.empty()) {
+        std::map<std::string, int> parts;
+        for (const auto& sl : spawnedModularSlots) {
+            parts[sl.slotKey] = sl.activeVariant;
+        }
+        if (!targetSlot.empty()) {
+            parts[targetSlot] = std::max(0, targetVariant);
+        }
+        rosterWhitelist.SetModularParts(spawnedIdentity, parts);
+        SaveWhitelistToDisk();
+    }
+    if (persist) {
+        std::string vLabel = (targetVariant <= 0) ? "隱藏" : ("P" + std::to_string(targetVariant));
+        spawnStatus = "已切換部件 " + (targetSlot.empty() ? "全部" : ModularSlotLabel(targetSlot)) + " → " + vLabel +
+                      " (啟用 " + std::to_string(activated) + " / 隱藏 " + std::to_string(hidden) + ")";
+        statusMessage = spawnStatus;
+    }
+}
+
+void ApplySavedModularPartsForSpawned() {
+    if (spawnedIdentity.empty()) return;
+    const auto* saved = rosterWhitelist.GetModularParts(spawnedIdentity);
+    if (!saved || saved->empty()) return;
+    for (const auto& [slotKey, variant] : *saved) {
+        ApplyModularSlotVariant(slotKey, variant, false);
+    }
+    Log("Restored " + std::to_string(saved->size()) + " saved modular parts for " + spawnedIdentity);
 }
 
 int StreamModularMeshesViaAddressables(Obj cloneGo, Obj cloneAnim, Obj rmrComp) {
@@ -4459,6 +5007,7 @@ bool InstantiateCharacterTemplate(Obj templateGo, const std::string& matchedCid,
     spawnStatus = "已生成於鏡頭前並設為目標：" + GflRoster::DisplayName(matchedCid);
     statusMessage = spawnStatus;
     RefreshSpawnedModularSlots();
+    ApplySavedModularPartsForSpawned();
     Log("Spawned character: " + matchedCid + " id=" + std::to_string(cloneId) +
         " freecam=" + std::to_string(freeCamEnabled ? 1 : 0) +
         " cam=" + camName + " mask=" + std::to_string(camMask) +
@@ -4547,6 +5096,7 @@ void PumpSpawnCheck() {
                         }
                     }
                     RefreshSpawnedModularSlots();
+                    ApplySavedModularPartsForSpawned();
                 } catch (...) {}
             }
         }
@@ -5208,6 +5758,11 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         extStatus = "已送出 F10 重載 3DMigoto 外型";
         break;
     case A::SpawnScanTemplates:
+        if (!hasConnected) {
+            spawnStatus = "請連接遊戲接口";
+            statusMessage = spawnStatus;
+            break;
+        }
         addressablesScanned = false;
         ScanSpawnTemplates();
         break;
@@ -5224,9 +5779,19 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         break;
     }
     case A::SpawnCreate:
+        if (!hasConnected) {
+            spawnStatus = "請連接遊戲接口";
+            statusMessage = spawnStatus;
+            break;
+        }
         SpawnCharacterById(spawnSelected, true);
         break;
     case A::SpawnMasterRyu:
+        if (!hasConnected) {
+            masterStatus = "請連接遊戲接口";
+            statusMessage = masterStatus;
+            break;
+        }
         SpawnRyuMaster(true);
         break;
     case A::RemoveMasterRyu:
@@ -5305,6 +5870,61 @@ void ProcessCommand(const GflPanel::Command& cmd) {
     case A::WhitelistSave:
         SaveWhitelistToDisk();
         spawnStatus = "已儲存角色白名單設定";
+        break;
+    case A::AttachSetTarget: {
+        int t = std::clamp(cmd.index, 0, int(GflAttach::TargetCount));
+        if (penisAttach.target != static_cast<GflAttach::Target>(t)) {
+            ReleaseMouthFaceLayer();
+            penisAttach.target = static_cast<GflAttach::Target>(t);
+            penisAttach.following = false;
+            penisAttach.followRotation = {};
+            penisAttach.lips = {};
+            if (penisAttach.target == GflAttach::Target::Off) {
+                penisAttach.status = "吸附未啟用";
+                penisAttach.markerExpires = 0;
+            } else {
+                penisAttach.markerExpires = GetTickCount64() + GflAttach::MarkerDurationMs;
+            }
+        }
+        break;
+    }
+    case A::AttachSetOffset: {
+        if (penisAttach.target != GflAttach::Target::Off && cmd.index >= 0 && cmd.index < 3) {
+            size_t ti = static_cast<size_t>(penisAttach.target) - 1;
+            penisAttach.offsets[ti][size_t(cmd.index)] = cmd.value;
+            penisAttach.offsets[ti] = GflAttach::ClampOffset(penisAttach.offsets[ti]);
+            penisAttach.markerExpires = GetTickCount64() + GflAttach::MarkerDurationMs;
+        }
+        break;
+    }
+    case A::AttachResetOffset: {
+        if (penisAttach.target != GflAttach::Target::Off) {
+            size_t ti = static_cast<size_t>(penisAttach.target) - 1;
+            penisAttach.offsets[ti] = {0.f, 0.f, 0.f};
+            penisAttach.markerExpires = GetTickCount64() + GflAttach::MarkerDurationMs;
+        }
+        break;
+    }
+    case A::SoundSetVolume: {
+        int v = std::clamp(int(std::lround(cmd.value)), 0, 100);
+        if (cmd.index == 0) soundSettings.impact = v;
+        else if (cmd.index == 1) soundSettings.wet = v;
+        else if (cmd.index == 2) soundSettings.climax = v;
+        else if (cmd.index == 3) soundSettings.voiceVolume = v;
+        SaveSoundSettings();
+        break;
+    }
+    case A::SoundSelectVoice:
+        soundSettings.voice = std::clamp(cmd.index, 0, 2);
+        SaveSoundSettings();
+        break;
+    case A::SoundToggleAutoClimax:
+        soundSettings.autoClimaxNoInsert = !soundSettings.autoClimaxNoInsert;
+        SaveSoundSettings();
+        break;
+    case A::SoundSetThreshold:
+        soundSettings.threshold = std::clamp(cmd.value, 0.5f, 2.0f);
+        SaveSoundSettings();
         break;
     case A::UiLangSet:
         uiLang = (cmd.index >= 0 && cmd.index <= 2) ? cmd.index : 0;
@@ -5405,6 +6025,22 @@ void PublishSnapshot() {
     s.masterSpawned = Alive(masterGo.Get());
     s.masterStatus = masterStatus;
     s.modularSlots = spawnedModularSlots;
+    s.attachTarget = static_cast<int>(penisAttach.target);
+    s.attachOffsets = penisAttach.offsets;
+    s.attachStatus = penisAttach.status;
+    s.attachFollowing = penisAttach.following;
+    s.attachMarkerVisible = penisAttach.markerVisible;
+    s.attachMarkerX = penisAttach.markerVpX;
+    s.attachMarkerY = penisAttach.markerVpY;
+    s.soundImpact = soundSettings.impact;
+    s.soundWet = soundSettings.wet;
+    s.soundClimax = soundSettings.climax;
+    s.soundVoiceVol = soundSettings.voiceVolume;
+    s.soundVoice = soundSettings.voice;
+    s.soundThreshold = soundSettings.threshold;
+    s.soundAutoClimax = soundSettings.autoClimaxNoInsert;
+    s.pleasureProgress = pleasureMeter.pleasure;
+    s.pleasureInBurst = pleasureMeter.InBurst();
 
     std::lock_guard<std::mutex> lock(uiMutex);
     uiSnapshot = std::move(s);
@@ -5442,8 +6078,11 @@ void Tick() {
         PumpPendingMeshLoads();
         PumpSpawnCheck();
         PumpNumpadHotkeys();
+        ReleaseMouthFaceLayer();
         ApplyPoseAndBones(dt);
         ApplyMasterPose(dt);
+        PumpPenisAttachment(dt);
+        PumpInteractionAudio(dt);
         PumpFreeCamera(dt);
         PublishSnapshot();
 
@@ -5455,7 +6094,7 @@ void Tick() {
             lastStatusWrite = now;
         }
     } catch (const std::exception& ex) {
-        try { ReleaseBoneWrites(); StopFreeCamera(); } catch (...) {}
+        try { interactionAudio.StopAll(); ReleaseMouthFaceLayer(); ReleaseBoneWrites(); StopFreeCamera(); } catch (...) {}
         faulted = true;
         Log(ex.what());
         WriteFile(L"status.ini", std::string("state=error\nmessage=") + ex.what() +
