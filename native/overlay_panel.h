@@ -1,4 +1,5 @@
 #pragma once
+#include "facial_expression.h"
 #include <array>
 #include <map>
 #include <string>
@@ -97,6 +98,28 @@ enum class Action {
     SoundSelectVoice,
     SoundToggleAutoClimax,
     SoundSetThreshold,
+    // Facial Expression (EAI Expression Panel)
+    ExprAutoLink,
+    ExprReset,
+    ExprClimaxPreset,
+    ExprPresetStage,
+    ExprGaze,
+    ExprPupilShrink,
+    ExprGazeHold,
+    ExprTremor,
+    ExprBrows,
+    ExprMouth,
+    ExprTongue,
+    ExprBlush,
+    ExprStudioTogglePreview,
+    ExprStudioSave,
+    ExprStudioExport,
+    ExprStudioReload,
+    ExprStudioSlot,
+    ExprStudioCopySlot,
+    ExprStudioPasteSlot,
+    ExprStudioResetSlot,
+    ExprStudioTune,
     UiLangSet,
     UiMode
 };
@@ -268,6 +291,25 @@ struct Snapshot {
     bool soundAutoClimax = false;
     float pleasureProgress = 0.f;
     bool pleasureInBurst = false;
+
+    // Facial Expression (EAI Expression Panel)
+    bool exprAutoLink = false;
+    int exprClimaxPreset = 0; // 0=None, 1=Reluctant, 2=Playful, 3=DazedEcstasy
+    int exprPresetStage = 3;  // 1..3
+    int exprGaze = 0;         // 0=Normal, 1=RollUp, 2=CrossEye, 3=Ahegao, 4=Dazed
+    bool exprPupilShrink = false;
+    bool exprGazeHold = false;
+    int exprTremor = 1;       // 0=Off, 1=Auto, 2=On
+    int exprBrows = 1;        // 0=Off, 1=Auto, 2=On
+    int exprMouth = 0;        // 0=Off, 1=Breathing, 2=Climax
+    int exprTongue = 1;       // 0=Off, 1=Auto, 2=On
+    int exprBlush = 0;        // 0=Off, 1=Light, 2=Deep
+    int exprActiveStage = 0;  // 0..3
+    int exprEyeBones = 0;
+    int exprMorphCount = 0;
+    int exprBlushChannels = 0;
+    std::string exprStatus = "表情系統待命";
+    GflExpr::StudioState exprStudio;
 };
 
 using ReadFn = Snapshot(*)();

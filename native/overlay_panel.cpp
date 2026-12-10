@@ -51,6 +51,8 @@ std::map<std::string, bool> groups{
     {"secCalibration", true}, {"grpPairList", true}, {"grpPartnerCal", true}, {"grpMasterCal", true},
     {"secAttach", true}, {"secSound", true}, {"secPresets", true}, {"grpSlotList", false},
     {"secBones", true}, {"secFreecam", true},
+    {"secExprAuto", true}, {"secExprSimple", true}, {"grpExprEyes", true}, {"grpExprMouth", true}, {"grpExprBlush", true},
+    {"secExprStudio", true}, {"grpStudioLimits", false}, {"grpStudioEyes", true}, {"grpStudioBrows", true}, {"grpStudioMouth", true}, {"grpStudioBlush", true},
     {"secExtModels", true}, {"secMaster", true}, {"secSpawn", true}, {"secModularParts", true}, {"secWhitelist", false},
     {"grpTrim", false}, {"grpMasterTrim", false}
 };
@@ -866,6 +868,235 @@ void BuildRows() {
                         L"Press hotkey or Esc to restore game camera; auto-closes on focus loss.",
                         L"ホットキーまたは Esc で元のカメラに戻ります（フォーカス喪失で自動終了）。"));
         }
+    } else if (currentPage == 6) {
+        // Page 6: Facial Expression Panel (ported from EAI, synced with PleasureMeter)
+        const wchar_t* gazeNames[5]{
+            L(L"正常", L"Normal", L"通常"),
+            L(L"翻白眼", L"Roll Up", L"白目"),
+            L(L"鬥雞眼", L"Cross-Eye", L"寄り目"),
+            L(L"阿黑顏（翻白＋鬥雞）", L"Ahegao (Roll + Cross)", L"アヘ顔（白目＋寄り目）"),
+            L(L"迷離（微垂眼）", L"Dazed (Half-Lid)", L"うっとり（半目）")
+        };
+        const wchar_t* tremorNames[3]{
+            L(L"關閉", L"Off", L"オフ"),
+            L(L"自動（高潮時）", L"Auto (Climax)", L"自動（絶頂時）"),
+            L(L"常開", L"Always On", L"常時オン")
+        };
+        const wchar_t* browsNames[3]{
+            L(L"關閉", L"Off", L"オフ"),
+            L(L"自動（隨眼神）", L"Auto (Follow Gaze)", L"自動（視線連動）"),
+            L(L"常開", L"Always On", L"常時オン")
+        };
+        const wchar_t* mouthNames[3]{
+            L(L"關閉", L"Off", L"オフ"),
+            L(L"微張呼吸", L"Breathing", L"微開呼吸"),
+            L(L"高潮張嘴", L"Climax Open", L"絶頂開口")
+        };
+        const wchar_t* tongueNames[3]{
+            L(L"關閉", L"Off", L"オフ"),
+            L(L"自動（高潮張嘴時）", L"Auto (Climax Mouth)", L"自動（絶頂開口時）"),
+            L(L"常開", L"Always On", L"常時オン")
+        };
+        const wchar_t* blushNames[3]{
+            L(L"關閉", L"Off", L"オフ"),
+            L(L"微紅", L"Light", L"微紅"),
+            L(L"潮紅", L"Deep", L"潮紅")
+        };
+        const wchar_t* presetNames[4]{
+            L(L"無（預設高潮）", L"None (Default Climax)", L"なし（標準絶頂）"),
+            L(L"羞憤忍耐", L"Reluctant Endurance", L"羞憤我慢"),
+            L(L"嬌羞愉悅", L"Playful Shyness", L"嬌羞悦楽"),
+            L(L"迷離沉淪", L"Dazed Ecstasy", L"迷離恍惚")
+        };
+        const wchar_t* stageNames[3]{
+            L(L"階段 1（前段）", L"Stage 1 (Early)", L"段階 1（序盤）"),
+            L(L"階段 2（中段）", L"Stage 2 (Mid)", L"段階 2（中盤）"),
+            L(L"階段 3（高潮）", L"Stage 3 (Climax)", L"段階 3（絶頂）")
+        };
+
+        if (AddSection("secExprAuto", L(L"互動連動與重置", L"Climax Linkage & Reset", L"絶頂連動・リセット"))) {
+            AddPairRow(
+                snap.exprAutoLink ? L(L"☑ 互動高潮自動連動", L"☑ Auto-Link Climax", L"☑ 絶頂自動連動")
+                                  : L(L"☐ 互動高潮自動連動", L"☐ Auto-Link Climax", L"☐ 絶頂自動連動"),
+                Action::ExprAutoLink,
+                L(L"重置全部表情", L"Reset All", L"全表情リセット"),
+                Action::ExprReset);
+            AddRow(std::wstring(L(L"預設高潮表情：", L"Climax Preset: ", L"絶頂プリセット：")) +
+                       presetNames[std::clamp(snap.exprClimaxPreset, 0, 3)] + L" ▼",
+                   Action::ExprClimaxPreset);
+            if (snap.exprClimaxPreset >= 1 && snap.exprClimaxPreset <= 3 && !snap.exprAutoLink) {
+                AddRow(std::wstring(L(L"預覽階段：", L"Preview Stage: ", L"プレビュー段階：")) +
+                           stageNames[std::clamp(snap.exprPresetStage, 1, 3) - 1] + L" ▼",
+                       Action::ExprPresetStage);
+            }
+            {
+                Row sl;
+                sl.label = L(L"高潮門檻（倍）", L"Climax Threshold (x)", L"絶頂しきい値（倍）");
+                sl.slider = true;
+                sl.action = Action::SoundSetThreshold;
+                sl.value = snap.soundThreshold;
+                sl.low = 0.5f;
+                sl.high = 2.0f;
+                sl.step = 0.1f;
+                rows.push_back(std::move(sl));
+            }
+            if (snap.exprAutoLink) {
+                int pct = int(std::lround(snap.pleasureProgress * 100.f));
+                std::wstring st = snap.pleasureInBurst
+                    ? L(L"高潮爆發中", L"CLIMAX BURST", L"絶頂バースト中")
+                    : (pct > 0 ? L(L"累積中", L"Building", L"蓄積中") : L(L"等待進入", L"Waiting", L"待機中"));
+                std::wstring stageSuffix;
+                if (snap.exprClimaxPreset != 0 && snap.exprActiveStage > 0) {
+                    stageSuffix = std::wstring(L" · ") + L(L"階段 ", L"Stage ", L"段階 ") +
+                                  std::to_wstring(snap.exprActiveStage) + L"/3";
+                }
+                AddNotice(std::wstring(L(L"連動進度：快感 ", L"Sync Progress: Pleasure ", L"連動進捗：快感 ")) +
+                          std::to_wstring(pct) + L"% · " + st + stageSuffix);
+            }
+            AddNotice(Wide(snap.exprStatus));
+        }
+
+        if (AddSection("secExprSimple", L(L"簡易表情", L"Simple Expression", L"簡易表情"))) {
+            if (AddGroup("grpExprEyes", L(L"眼神與眉毛", L"Eyes & Brows", L"目・眉"), L"", 1)) {
+                AddRow(std::wstring(L(L"眼神姿態：", L"Gaze Pose: ", L"視線ポーズ：")) +
+                           gazeNames[std::clamp(snap.exprGaze, 0, 4)] + L" ▼",
+                       Action::ExprGaze, 0, 0.f, 2);
+                AddPairRow(
+                    snap.exprPupilShrink ? L(L"☑ 瞳孔失神縮小", L"☑ Pupil Shrink", L"☑ 瞳孔縮小")
+                                         : L(L"☐ 瞳孔失神縮小", L"☐ Pupil Shrink", L"☐ 瞳孔縮小"),
+                    Action::ExprPupilShrink,
+                    snap.exprGazeHold ? L(L"☑ 視線鎖定 HOLD", L"☑ Gaze HOLD", L"☑ 視線固定 HOLD")
+                                      : L(L"☐ 視線鎖定 HOLD", L"☐ Gaze HOLD", L"☐ 視線固定 HOLD"),
+                    Action::ExprGazeHold, 0, 0, 2);
+                AddRow(std::wstring(L(L"眼球微顫：", L"Eye Tremor: ", L"眼球震え：")) +
+                           tremorNames[std::clamp(snap.exprTremor, 0, 2)] + L" ▼",
+                       Action::ExprTremor, 0, 0.f, 2);
+                AddRow(std::wstring(L(L"困擾眉／下眼瞼：", L"Worried Brows: ", L"困り眉／下瞼：")) +
+                           browsNames[std::clamp(snap.exprBrows, 0, 2)] + L" ▼",
+                       Action::ExprBrows, 0, 0.f, 2);
+            }
+            if (AddGroup("grpExprMouth", L(L"嘴部與舌頭", L"Mouth & Tongue", L"口・舌"), L"", 1)) {
+                AddRow(std::wstring(L(L"喘息張嘴：", L"Panting Mouth: ", L"喘ぎ開口：")) +
+                           mouthNames[std::clamp(snap.exprMouth, 0, 2)] + L" ▼",
+                       Action::ExprMouth, 0, 0.f, 2);
+                AddRow(std::wstring(L(L"伸出舌頭：", L"Tongue Out: ", L"舌出し：")) +
+                           tongueNames[std::clamp(snap.exprTongue, 0, 2)] + L" ▼",
+                       Action::ExprTongue, 0, 0.f, 2);
+            }
+            if (AddGroup("grpExprBlush", L(L"臉部紅暈", L"Facial Blush", L"頬の赤らみ"), L"", 1)) {
+                AddRow(std::wstring(L(L"臉紅／潮紅：", L"Blush / Flush: ", L"頬染め／潮紅：")) +
+                           blushNames[std::clamp(snap.exprBlush, 0, 2)] + L" ▼",
+                       Action::ExprBlush, 0, 0.f, 2);
+                AddNotice(std::wstring(L(L"偵測到紅暈通道數：", L"Detected blush channels: ", L"検出した赤らみチャンネル数：")) +
+                          std::to_wstring(snap.exprBlushChannels) +
+                          L(L"（詳細材質與形變清單見 logs\\face_expression_debug.txt）",
+                            L" (see logs\\face_expression_debug.txt)",
+                            L"（詳細は logs\\face_expression_debug.txt を参照）"));
+            }
+        }
+
+        if (AddSection("secExprStudio", L(L"表情微調工作台", L"Expression Studio", L"表情調整スタジオ"))) {
+            const auto& st = snap.exprStudio;
+            const int slotIdx = std::clamp(st.activeSlot, 0, GflExpr::StudioSlotCount - 1);
+            const auto& curSlot = st.slots[static_cast<size_t>(slotIdx)];
+            const wchar_t* slotNames[9]{
+                L(L"1-1 羞憤忍耐 · 階段 1", L"1-1 Reluctant · Stage 1", L"1-1 羞憤我慢 · 段階 1"),
+                L(L"1-2 羞憤忍耐 · 階段 2", L"1-2 Reluctant · Stage 2", L"1-2 羞憤我慢 · 段階 2"),
+                L(L"1-3 羞憤忍耐 · 階段 3", L"1-3 Reluctant · Stage 3", L"1-3 羞憤我慢 · 段階 3"),
+                L(L"2-1 嬌羞愉悅 · 階段 1", L"2-1 Playful · Stage 1", L"2-1 嬌羞悦楽 · 段階 1"),
+                L(L"2-2 嬌羞愉悅 · 階段 2", L"2-2 Playful · Stage 2", L"2-2 嬌羞悦楽 · 段階 2"),
+                L(L"2-3 嬌羞愉悅 · 階段 3", L"2-3 Playful · Stage 3", L"2-3 嬌羞悦楽 · 段階 3"),
+                L(L"3-1 迷離沉淪 · 階段 1", L"3-1 Dazed · Stage 1", L"3-1 迷離恍惚 · 段階 1"),
+                L(L"3-2 迷離沉淪 · 階段 2", L"3-2 Dazed · Stage 2", L"3-2 迷離恍惚 · 段階 2"),
+                L(L"3-3 迷離沉淪 · 階段 3", L"3-3 Dazed · Stage 3", L"3-3 迷離恍惚 · 段階 3")
+            };
+            AddPairRow(
+                st.previewEnabled ? L(L"☑ 啟用工作台即時預覽", L"☑ Live Studio Preview", L"☑ スタジオ即時プレビュー")
+                                  : L(L"☐ 啟用工作台即時預覽", L"☐ Live Studio Preview", L"☐ スタジオ即時プレビュー"),
+                Action::ExprStudioTogglePreview,
+                L(L"儲存工作台 JSON", L"Save Studio JSON", L"JSON 保存"),
+                Action::ExprStudioSave);
+            AddPairRow(
+                L(L"另存工作台 JSON", L"Export Studio JSON", L"別名で JSON 保存"),
+                Action::ExprStudioExport,
+                L(L"重新載入 JSON", L"Reload JSON", L"JSON 再読込"),
+                Action::ExprStudioReload);
+            AddRow(std::wstring(L(L"編輯槽位：", L"Edit Slot: ", L"編集スロット：")) +
+                       slotNames[slotIdx] + (curSlot.modified ? L" *" : L"") + L" ▼",
+                   Action::ExprStudioSlot);
+            AddPairRow(
+                L(L"複製當前槽位", L"Copy Slot", L"スロット複製"),
+                Action::ExprStudioCopySlot,
+                L(L"貼上至此槽位", L"Paste Slot", L"スロット貼付"),
+                Action::ExprStudioPasteSlot);
+            rows.back().rightDisabled = !st.hasClipboard;
+            AddRow(L(L"還原此槽預設值", L"Reset Slot to Default", L"このスロットを初期化"),
+                   Action::ExprStudioResetSlot);
+            if (!st.savedPath.empty()) {
+                AddNotice(std::wstring(L(L"JSON 路徑：", L"JSON Path: ", L"JSON パス：")) + Wide(st.savedPath));
+            }
+            AddNotice(L(L"提示：開啟即時預覽後拖曳滑桿即可細調；點擊右側數字可鍵盤直輸精確值。",
+                        L"Tip: Enable Live Preview to tune sliders; click right value for exact numeric input.",
+                        L"ヒント：プレビュー有効で即時調整可能。右の数値クリックで直接入力できます。"));
+
+            auto addStudioSlider = [&](const wchar_t* label, GflExpr::StudioField field,
+                                       float val, float lo, float hi, float step, int depth = 2) {
+                Row sl;
+                sl.label = label;
+                sl.slider = true;
+                sl.action = Action::ExprStudioTune;
+                sl.index = static_cast<int>(field);
+                sl.value = val;
+                sl.low = lo;
+                sl.high = hi;
+                sl.step = step;
+                sl.depth = depth;
+                rows.push_back(std::move(sl));
+            };
+            using SF = GflExpr::StudioField;
+
+            if (AddGroup("grpStudioLimits", L(L"全域眼骨角度上限", L"Global Eye Bone Limits", L"グローバル眼球角度上限"), L"", 1)) {
+                addStudioSlider(L(L"全域翻白眼上限 (°)", L"Global Roll-Up Max (°)", L"白目上限 (°)"),
+                                SF::GlobalRollUpDeg, st.globalRollUpDeg, 0.f, 25.f, 0.5f);
+                addStudioSlider(L(L"全域鬥雞眼上限 (°)", L"Global Cross-Eye Max (°)", L"寄り目上限 (°)"),
+                                SF::GlobalCrossDeg, st.globalCrossDeg, 0.f, 20.f, 0.5f);
+                addStudioSlider(L(L"全域迷離下看 (°)", L"Global Dazed Down Max (°)", L"半目下視上限 (°)"),
+                                SF::GlobalDownDeg, st.globalDownDeg, 0.f, 20.f, 0.5f);
+            }
+            if (AddGroup("grpStudioEyes", L(L"眼神與眼瞼細調", L"Eyes & Eyelids", L"視線・まぶた細調"), L"", 1)) {
+                addStudioSlider(L(L"眼球上翻（翻白眼）", L"Eye Roll Up", L"眼球上向き（白目）"), SF::GazeUp, curSlot.gazeUp, 0.f, 1.5f, 0.02f);
+                addStudioSlider(L(L"眼球內聚（鬥雞眼）", L"Eye Cross Inward", L"眼球内寄せ（寄り目）"), SF::GazeCross, curSlot.gazeCross, -0.5f, 1.5f, 0.02f);
+                addStudioSlider(L(L"眼球下垂（迷離）", L"Eye Look Down", L"眼球下向き（うっとり）"), SF::GazeDown, curSlot.gazeDown, 0.f, 1.5f, 0.02f);
+                addStudioSlider(L(L"瞳孔縮小", L"Pupil Shrink", L"瞳孔縮小"), SF::PupilShrink, curSlot.shrink, 0.f, 1.2f, 0.02f);
+                addStudioSlider(L(L"眼球微顫強度", L"Eye Tremor", L"眼球震え強度"), SF::Tremor, curSlot.tremor, 0.f, 1.5f, 0.02f);
+                addStudioSlider(L(L"上眼瞼半閉 (Eyes_Close_Up)", L"Upper Lid Close", L"上まぶた閉じ"), SF::EyeClose, curSlot.eyeClose, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"下眼瞼閉合 (Eyes_Close_Down)", L"Lower Lid Close", L"下まぶた閉じ"), SF::EyeCloseDown, curSlot.eyeCloseDown, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"笑眼／下眼瞼上提 (Eyes_Low_Up)", L"Eye Smile / Lower Lid Lift", L"笑い目／下瞼上げ"), SF::EyeSmile, curSlot.eyeSmile, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"銳利瞇眼／瞪視 (Eyes_In_Down)", L"Sharp Glare / Squint", L"鋭い睨み"), SF::EyeAttack, curSlot.eyeAttack, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"驚訝睜大眼 (Eyes_Suprise)", L"Wide Surprise Eyes", L"驚き見開き"), SF::EyeSurprise, curSlot.eyeSurprise, 0.f, 1.f, 0.02f);
+            }
+            if (AddGroup("grpStudioBrows", L(L"眉毛細調", L"Eyebrows", L"眉の細調"), L"", 1)) {
+                addStudioSlider(L(L"八字困擾眉 (Brow_Out_Down)", L"Worried Brows", L"困り眉"), SF::BrowSad, curSlot.browSad, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"生氣皺眉 (Brow_In_Down)", L"Furrowed Angry Brows", L"怒り眉"), SF::BrowAngry, curSlot.browAngry, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"眉毛上抬 (Brow_Up)", L"Brows Raise", L"眉上げ"), SF::BrowUp, curSlot.browUp, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"眉毛壓低 (Brow_Down)", L"Brows Lower", L"眉下げ"), SF::BrowDown, curSlot.browDown, 0.f, 1.f, 0.02f);
+            }
+            if (AddGroup("grpStudioMouth", L(L"母音與嘴角細調", L"Mouth Vowels & Corners", L"口形・口角細調"), L"", 1)) {
+                addStudioSlider(L(L"母音 A · 張嘴 (Mouth_HappyA)", L"Vowel A (HappyA)", L"母音 A（開口）"), SF::MouthA, curSlot.mouthA, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"母音 I · 咬牙 (Mouth_SmileI)", L"Vowel I (SmileI)", L"母音 I（歯見せ）"), SF::MouthI, curSlot.mouthI, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"母音 U · 嘟嘴 (Mouth_MuaU)", L"Vowel U (MuaU)", L"母音 U（すぼめ）"), SF::MouthU, curSlot.mouthU, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"母音 E · 咧嘴 (Mouth_SurpriseE)", L"Vowel E (SurpriseE)", L"母音 E（広げ）"), SF::MouthE, curSlot.mouthE, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"母音 O · 圓口 (Mouth_AngerO)", L"Vowel O (AngerO)", L"母音 O（丸口）"), SF::MouthO, curSlot.mouthO, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"嘴角上揚 (Mouth_Up)", L"Mouth Corners Up", L"口角上げ"), SF::MouthUp, curSlot.mouthUp, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"嘴角下撇 (Mouth_Down)", L"Mouth Corners Down", L"口角下げ"), SF::MouthDown, curSlot.mouthDown, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"喘息呼吸起伏幅度", L"Breathing Wave Amp", L"呼吸波の振幅"), SF::BreathAmp, curSlot.breathAmp, 0.f, 0.5f, 0.01f);
+            }
+            if (AddGroup("grpStudioBlush", L(L"臉紅、汗濕與舌頭", L"Blush, Moisture & Tongue", L"頬染め・汗光沢・舌"), L"", 1)) {
+                addStudioSlider(L(L"臉部紅暈泛色 (Blush)", L"Facial Blush Tint", L"頬染め強度"), SF::Blush, curSlot.blush, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"臉部出汗／潮濕光澤 (_Moisture)", L"Face Sweat / Gloss (_Moisture)", L"顔の汗・艶 (_Moisture)"), SF::Moisture, curSlot.moisture, 0.f, 1.f, 0.02f);
+                addStudioSlider(L(L"伸出舌頭（若有舌頭形變）", L"Tongue Out (if supported)", L"舌出し（対応時）"), SF::Tongue, curSlot.tongue, 0.f, 1.f, 0.02f);
+            }
+        }
     }
 
     int viewHeight = std::max(1, panelHeight - FixedTopHeight - 58);
@@ -940,14 +1171,21 @@ void PaintPanel(HWND wnd) {
             }
 
             if (r.isPageBar) {
-                const wchar_t* tabs[6]{
-                    L(L"動畫匯入", L"Import", L"読込"), L(L"動畫與配對", L"Anim/Pairs", L"アニメ/ペア"), L(L"骨架調整", L"Skeleton", L"ボーン"),
-                    L(L"外部模型", L"Ext Mods", L"外部 Mod"), L(L"角色生成", L"Spawn", L"キャラ生成"), L(L"自由相機", L"Freecam", L"カメラ")
+                const wchar_t* tabs[7]{
+                    L(L"動畫匯入", L"Import", L"読込"),
+                    L(L"動畫與配對", L"Anim/Pairs", L"アニメ/ペア"),
+                    L(L"骨架調整", L"Skeleton", L"ボーン"),
+                    L(L"外部模型", L"Ext Mods", L"外部 Mod"),
+                    L(L"角色生成", L"Spawn", L"キャラ生成"),
+                    L(L"自由相機", L"Freecam", L"カメラ"),
+                    L(L"表情面板", L"Expression", L"表情")
                 };
                 int area = panelWidth - 16;
-                for (int t = 0; t < 6; ++t) {
-                    int rowIdx = t / 3, colIdx = t % 3;
-                    int l = 8 + colIdx * area / 3, ri = 8 + (colIdx + 1) * area / 3 - 3;
+                for (int t = 0; t < 7; ++t) {
+                    int rowIdx = (t < 4) ? 0 : 1;
+                    int cols = (rowIdx == 0) ? 4 : 3;
+                    int colIdx = (rowIdx == 0) ? t : (t - 4);
+                    int l = 8 + colIdx * area / cols, ri = 8 + (colIdx + 1) * area / cols - 3;
                     int top = r.y + (rowIdx == 0 ? 2 : 35);
                     int bot = top + 30;
                     bool hov = (i == hoverRow && hoverX >= l && hoverX <= ri && hoverY >= top && hoverY <= bot);
@@ -1347,9 +1585,10 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
 
         if (row.isPageBar) {
             int area = panelWidth - 16;
-            int col = std::clamp((x - 8) * 3 / std::max(1, area), 0, 2);
             int rowIdx = (y >= row.y + 35) ? 1 : 0;
-            currentPage = rowIdx * 3 + col;
+            int cols = (rowIdx == 0) ? 4 : 3;
+            int col = std::clamp((x - 8) * cols / std::max(1, area), 0, cols - 1);
+            currentPage = (rowIdx == 0) ? col : (4 + col);
             if (currentPage == 3 && executeCmd) executeCmd({Action::ExtScan});
             scrollPos = 0;
             BuildRows();
@@ -1652,6 +1891,117 @@ LRESULT CALLBACK PanelProc(HWND wnd, UINT msg, WPARAM w, LPARAM l) {
         } else if (act == Action::FreeCamToggle) {
             if (!snap.freeCamEnabled) SetExpanded(wnd, false);
             if (executeCmd) executeCmd({act, idx, row.value, row.key});
+        } else if (act == Action::ExprClimaxPreset) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* items[4]{
+                L(L"無（預設高潮）", L"None (Default Climax)", L"なし（標準絶頂）"),
+                L(L"羞憤忍耐", L"Reluctant Endurance", L"羞憤我慢"),
+                L(L"嬌羞愉悅", L"Playful Shyness", L"嬌羞悦楽"),
+                L(L"迷離沉淪", L"Dazed Ecstasy", L"迷離恍惚")
+            };
+            for (int k = 0; k < 4; ++k) AppendMenuW(menu, MF_STRING | (snap.exprClimaxPreset == k ? MF_CHECKED : 0), k + 1, items[k]);
+            POINT pt{16, row.y + row.rowHeight}; ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 4 && executeCmd) executeCmd({Action::ExprClimaxPreset, int(chosen - 1)});
+        } else if (act == Action::ExprPresetStage) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* items[3]{
+                L(L"階段 1（前段）", L"Stage 1 (Early)", L"段階 1（序盤）"),
+                L(L"階段 2（中段）", L"Stage 2 (Mid)", L"段階 2（中盤）"),
+                L(L"階段 3（高潮）", L"Stage 3 (Climax)", L"段階 3（絶頂）")
+            };
+            for (int k = 0; k < 3; ++k) AppendMenuW(menu, MF_STRING | (snap.exprPresetStage == k + 1 ? MF_CHECKED : 0), k + 1, items[k]);
+            POINT pt{16, row.y + row.rowHeight}; ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 3 && executeCmd) executeCmd({Action::ExprPresetStage, int(chosen)});
+        } else if (act == Action::ExprGaze) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* items[5]{
+                L(L"正常", L"Normal", L"通常"),
+                L(L"翻白眼", L"Roll Up", L"白目"),
+                L(L"鬥雞眼", L"Cross-Eye", L"寄り目"),
+                L(L"阿黑顏（翻白＋鬥雞）", L"Ahegao (Roll + Cross)", L"アヘ顔（白目＋寄り目）"),
+                L(L"迷離（微垂眼）", L"Dazed (Half-Lid)", L"うっとり（半目）")
+            };
+            for (int k = 0; k < 5; ++k) AppendMenuW(menu, MF_STRING | (snap.exprGaze == k ? MF_CHECKED : 0), k + 1, items[k]);
+            POINT pt{16, row.y + row.rowHeight}; ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 5 && executeCmd) executeCmd({Action::ExprGaze, int(chosen - 1)});
+        } else if (act == Action::ExprTremor || act == Action::ExprBrows || act == Action::ExprMouth ||
+                   act == Action::ExprTongue || act == Action::ExprBlush) {
+            HMENU menu = CreatePopupMenu();
+            int cur = 0;
+            const wchar_t* items[3]{};
+            if (act == Action::ExprTremor) {
+                cur = snap.exprTremor;
+                items[0] = L(L"關閉", L"Off", L"オフ");
+                items[1] = L(L"自動（高潮時）", L"Auto (Climax)", L"自動（絶頂時）");
+                items[2] = L(L"常開", L"Always On", L"常時オン");
+            } else if (act == Action::ExprBrows) {
+                cur = snap.exprBrows;
+                items[0] = L(L"關閉", L"Off", L"オフ");
+                items[1] = L(L"自動（隨眼神）", L"Auto (Follow Gaze)", L"自動（視線連動）");
+                items[2] = L(L"常開", L"Always On", L"常時オン");
+            } else if (act == Action::ExprMouth) {
+                cur = snap.exprMouth;
+                items[0] = L(L"關閉", L"Off", L"オフ");
+                items[1] = L(L"微張呼吸", L"Breathing", L"微開呼吸");
+                items[2] = L(L"高潮張嘴", L"Climax Open", L"絶頂開口");
+            } else if (act == Action::ExprTongue) {
+                cur = snap.exprTongue;
+                items[0] = L(L"關閉", L"Off", L"オフ");
+                items[1] = L(L"自動（高潮張嘴時）", L"Auto (Climax Mouth)", L"自動（絶頂開口時）");
+                items[2] = L(L"常開", L"Always On", L"常時オン");
+            } else {
+                cur = snap.exprBlush;
+                items[0] = L(L"關閉", L"Off", L"オフ");
+                items[1] = L(L"微紅", L"Light", L"微紅");
+                items[2] = L(L"潮紅", L"Deep", L"潮紅");
+            }
+            for (int k = 0; k < 3; ++k) AppendMenuW(menu, MF_STRING | (cur == k ? MF_CHECKED : 0), k + 1, items[k]);
+            POINT pt{16, row.y + row.rowHeight}; ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 3 && executeCmd) executeCmd({act, int(chosen - 1)});
+        } else if (act == Action::ExprStudioSlot) {
+            HMENU menu = CreatePopupMenu();
+            const wchar_t* slotNames[9]{
+                L(L"1-1 羞憤忍耐 · 階段 1", L"1-1 Reluctant · Stage 1", L"1-1 羞憤我慢 · 段階 1"),
+                L(L"1-2 羞憤忍耐 · 階段 2", L"1-2 Reluctant · Stage 2", L"1-2 羞憤我慢 · 段階 2"),
+                L(L"1-3 羞憤忍耐 · 階段 3", L"1-3 Reluctant · Stage 3", L"1-3 羞憤我慢 · 段階 3"),
+                L(L"2-1 嬌羞愉悅 · 階段 1", L"2-1 Playful · Stage 1", L"2-1 嬌羞悦楽 · 段階 1"),
+                L(L"2-2 嬌羞愉悅 · 階段 2", L"2-2 Playful · Stage 2", L"2-2 嬌羞悦楽 · 段階 2"),
+                L(L"2-3 嬌羞愉悅 · 階段 3", L"2-3 Playful · Stage 3", L"2-3 嬌羞悦楽 · 段階 3"),
+                L(L"3-1 迷離沉淪 · 階段 1", L"3-1 Dazed · Stage 1", L"3-1 迷離恍惚 · 段階 1"),
+                L(L"3-2 迷離沉淪 · 階段 2", L"3-2 Dazed · Stage 2", L"3-2 迷離恍惚 · 段階 2"),
+                L(L"3-3 迷離沉淪 · 階段 3", L"3-3 Dazed · Stage 3", L"3-3 迷離恍惚 · 段階 3")
+            };
+            for (int k = 0; k < 9; ++k) {
+                std::wstring lbl = slotNames[k];
+                if (snap.exprStudio.slots[static_cast<size_t>(k)].modified) lbl += L" *";
+                AppendMenuW(menu, MF_STRING | (snap.exprStudio.activeSlot == k ? MF_CHECKED : 0), k + 1, lbl.c_str());
+            }
+            POINT pt{16, row.y + row.rowHeight}; ClientToScreen(wnd, &pt);
+            auto chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, wnd, nullptr);
+            DestroyMenu(menu);
+            if (chosen >= 1 && chosen <= 9 && executeCmd) executeCmd({Action::ExprStudioSlot, int(chosen - 1)});
+        } else if (act == Action::ExprStudioExport) {
+            wchar_t fileBuf[MAX_PATH] = L"expression_studio.json";
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = wnd;
+            ofn.lpstrFilter = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+            modalOpen = true;
+            BOOL ok = GetSaveFileNameW(&ofn);
+            modalOpen = false;
+            if (ok && executeCmd) executeCmd({Action::ExprStudioExport, 0, 0.f, Utf8(fileBuf)});
         } else if (executeCmd) {
             executeCmd({act, idx, row.value, row.key});
         }

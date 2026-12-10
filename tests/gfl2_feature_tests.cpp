@@ -12,6 +12,7 @@
 #include "../native/il2cpp_exports.h"
 #include "../native/user_paths.h"
 #include "../native/interaction_audio.h"
+#include "../native/facial_expression.h"
 
 int main() {
     // 1. GFL2 bone grouping & 9-DOF settings
@@ -371,6 +372,79 @@ int main() {
         assert(mwl2.GetModularParts("GrozaSR01") == nullptr);
     }
 
-    std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist/modular, external models, penis attachment, interaction audio)\n";
+    // 11. Facial expression settings, pleasure/climax auto-link, mouth yield, and blush/morph classifiers
+    {
+        GflExpr::Settings es;
+        es.autoLink = true;
+        es.climaxPreset = static_cast<int>(GflExpr::ClimaxPreset::DazedEcstasy);
+        es.presetStage = 2;
+        es.gazeMode = static_cast<int>(GflExpr::GazeMode::Ahegao);
+        es.pupilShrink = true;
+        es.blushMode = static_cast<int>(GflExpr::BlushMode::Deep);
+        GflExpr::Settings es2;
+        es2.Read(es.Encode());
+        assert(es2.autoLink && es2.climaxPreset == 3 && es2.presetStage == 2 && es2.gazeMode == 3 && es2.pupilShrink && es2.blushMode == 2);
+
+        // Auto-link with pleasure meter: stage 1 -> stage 2 -> stage 3 climax burst
+        GflExpr::Settings autoCfg;
+        autoCfg.autoLink = true;
+        autoCfg.climaxPreset = static_cast<int>(GflExpr::ClimaxPreset::DazedEcstasy);
+        GflExpr::Weights w{};
+        for (int i = 0; i < 30; ++i) w = GflExpr::Step(w, autoCfg, false, 0.25f, false, 0.05f);
+        assert(GflExpr::ActiveAutoStage(autoCfg, w) == 1 && w.blush > 0.3f);
+        for (int i = 0; i < 30; ++i) w = GflExpr::Step(w, autoCfg, false, 0.70f, false, 0.05f);
+        assert(GflExpr::ActiveAutoStage(autoCfg, w) == 2 && w.blush > 0.6f);
+        for (int i = 0; i < 30; ++i) w = GflExpr::Step(w, autoCfg, false, 1.0f, true, 0.05f);
+        assert(GflExpr::ActiveAutoStage(autoCfg, w) == 3 && w.gazeUp > 0.8f && w.tongue > 0.8f && w.blush > 0.9f);
+
+        // Strict priority: oral mouth attachment yields mouth & tongue immediately
+        w = GflExpr::Step(w, autoCfg, true, 1.0f, true, 0.05f);
+        assert(w.mouth == 0.f && w.tongue == 0.f && w.morph.MouthSum() == 0.f && w.blush > 0.8f);
+
+        // BlendShape & shader blush classifiers (including all exact GFL2 24 face BlendShapes)
+        assert(GflExpr::ClassifyBlendShape("Mouth_HappyA").channel == GflExpr::ShapeChannel::MouthA);
+        assert(GflExpr::ClassifyBlendShape("Mouth_SmileI").channel == GflExpr::ShapeChannel::MouthI);
+        assert(GflExpr::ClassifyBlendShape("Mouth_MuaU").channel == GflExpr::ShapeChannel::MouthU);
+        assert(GflExpr::ClassifyBlendShape("Mouth_SurpriseE").channel == GflExpr::ShapeChannel::MouthE);
+        assert(GflExpr::ClassifyBlendShape("Mouth_AngerO").channel == GflExpr::ShapeChannel::MouthO);
+        assert(GflExpr::ClassifyBlendShape("Mouth_Up").channel == GflExpr::ShapeChannel::MouthUp);
+        assert(GflExpr::ClassifyBlendShape("Mouth_Down_Left").channel == GflExpr::ShapeChannel::MouthDown);
+        assert(GflExpr::ClassifyBlendShape("Eyes_Close_Up_Left").channel == GflExpr::ShapeChannel::EyeClose);
+        assert(GflExpr::ClassifyBlendShape("Eyes_Close_Up_Right").channel == GflExpr::ShapeChannel::EyeClose);
+        assert(GflExpr::ClassifyBlendShape("Eyes_Close_Down_Left").channel == GflExpr::ShapeChannel::EyeCloseDown);
+        assert(GflExpr::ClassifyBlendShape("Eyes_Low_Up").channel == GflExpr::ShapeChannel::EyeSmile);
+        assert(GflExpr::ClassifyBlendShape("Eyes_In_Down").channel == GflExpr::ShapeChannel::EyeAttack);
+        assert(GflExpr::ClassifyBlendShape("Eyes_Suprise").channel == GflExpr::ShapeChannel::EyeSurprise);
+        assert(GflExpr::ClassifyBlendShape("Brow_Out_Down_Left").channel == GflExpr::ShapeChannel::BrowSad);
+        assert(GflExpr::ClassifyBlendShape("Brow_In_Down_Right").channel == GflExpr::ShapeChannel::BrowAngry);
+        assert(GflExpr::ClassifyBlendShape("Brow_Up_Left").channel == GflExpr::ShapeChannel::BrowUp);
+        assert(GflExpr::ClassifyBlendShape("Brow_Down_Right").channel == GflExpr::ShapeChannel::BrowDown);
+        assert(GflExpr::ClassifyBlendShape("Face_Blush").channel == GflExpr::ShapeChannel::Blush);
+        assert(GflExpr::ClassifyBlushShaderProperty("_BlushIntensity", 3) >= 4);
+        assert(GflExpr::ClassifyBlushShaderProperty("_EmotionBlend", 2) >= 4);
+        assert(GflExpr::ClassifyBlushShaderProperty("_BlushTex", 4) == 0);
+        assert(GflExpr::ClassifyBlushShaderProperty("_MainTex_ST", 1) == 0);
+
+        // Expression Studio workbench tune, JSON round-trip, and live preview
+        GflExpr::StudioState studio;
+        studio.activeSlot = 4; // 2-2 Playful Stage 2
+        studio.TuneField(GflExpr::StudioField::GlobalRollUpDeg, 16.5f);
+        studio.TuneField(GflExpr::StudioField::MouthO, 0.77f);
+        studio.TuneField(GflExpr::StudioField::Moisture, 0.62f);
+        assert(studio.slots[4].modified);
+        GflExpr::StudioState studio2;
+        studio2.Read(studio.Encode());
+        assert(std::abs(studio2.globalRollUpDeg - 16.5f) < 1e-4f);
+        assert(std::abs(studio2.slots[4].mouthO - 0.77f) < 1e-4f);
+        assert(std::abs(studio2.slots[4].moisture - 0.62f) < 1e-4f);
+
+        studio2.previewEnabled = true;
+        studio2.activeSlot = 4;
+        GflExpr::Weights pw{};
+        for (int i = 0; i < 12; ++i) pw = GflExpr::Step(pw, {}, false, 0.f, false, 0.03f, &studio2);
+        assert(std::abs(pw.morph.mouthO - 0.77f) < 0.02f && std::abs(pw.moisture - 0.62f) < 0.02f);
+    }
+
+    std::cout << "PASS: GFL2 feature tests (bones, clip/slice, paired presets/slots, freecam, roster/whitelist/modular, external models, penis attachment, interaction audio, facial expression)\n";
     return 0;
 }

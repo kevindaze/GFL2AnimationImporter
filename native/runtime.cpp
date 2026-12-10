@@ -29,6 +29,7 @@
 #include "paired_presets.h"
 #include "penis_attachment.h"
 #include "interaction_audio.h"
+#include "facial_expression.h"
 #include "free_camera.h"
 #include "external_models.h"
 #include "character_roster.h"
@@ -293,10 +294,11 @@ struct Methods {
     Method resFindAll = nullptr, objInstantiate = nullptr, objDestroy = nullptr, objDontDestroy = nullptr;
     Method goSetActive = nullptr, goActiveInHierarchy = nullptr, goTransform = nullptr, goGetComponent = nullptr, goGetComponents = nullptr;
     Method goGetLayer = nullptr, goSetLayer = nullptr, tfSetParent = nullptr, animSetCullingMode = nullptr;
-    Method rendererSetEnabled = nullptr, rendererGetEnabled = nullptr, rendererSharedMat = nullptr, behSetEnabled = nullptr;
+    Method rendererSetEnabled = nullptr, rendererGetEnabled = nullptr, rendererSharedMat = nullptr, renSharedMats = nullptr, behSetEnabled = nullptr;
     Method renForceOffGet = nullptr, renForceOffSet = nullptr, renLayerMaskGet = nullptr, renLayerMaskSet = nullptr;
     Method renIsVisible = nullptr, renBounds = nullptr;
-    Method matShader = nullptr, matHasProp = nullptr, matGetFloat = nullptr, matGetKeywords = nullptr;
+    Method matShader = nullptr, matHasProp = nullptr, matGetFloat = nullptr, matSetFloat = nullptr, matGetColor = nullptr, matGetKeywords = nullptr;
+    Method shaderPropCount = nullptr, shaderPropName = nullptr, shaderPropType = nullptr;
     // Runtime PMX -> Unity Mesh / Texture2D / Material / SkinnedMeshRenderer builders
     Obj goClass = nullptr, tfClass = nullptr, meshClass = nullptr, meshType = nullptr, matClass = nullptr, tex2dClass = nullptr;
     Obj vec3Class = nullptr, vec2Class = nullptr, bwClass = nullptr, mat4Class = nullptr, int32Class = nullptr, byteClass = nullptr;
@@ -407,6 +409,7 @@ struct Methods {
             rendererSetEnabled = api.TryGet(ren, "set_enabled", 1);
             rendererGetEnabled = api.TryGet(ren, "get_enabled", 0);
             rendererSharedMat = api.TryGet(ren, "get_sharedMaterial", 0);
+            renSharedMats = api.TryGet(ren, "get_sharedMaterials", 0);
             renForceOffGet = api.TryGet(ren, "get_forceRenderingOff", 0);
             renForceOffSet = api.TryGet(ren, "set_forceRenderingOff", 1);
             renLayerMaskGet = api.TryGet(ren, "get_renderingLayerMask", 0);
@@ -419,10 +422,17 @@ struct Methods {
             matShader = api.TryGet(mat, "get_shader", 0);
             matHasProp = api.TryGetWithParam0(mat, "HasProperty", 1, "System.String");
             matGetFloat = api.TryGetWithParam0(mat, "GetFloat", 1, "System.String");
+            matSetFloat = api.TryGetWithParam0(mat, "SetFloat", 2, "System.String");
+            matGetColor = api.TryGetWithParam0(mat, "GetColor", 1, "System.String");
             matGetKeywords = api.TryGet(mat, "get_shaderKeywords", 0);
             matCtor = api.TryGetWithParam0(mat, ".ctor", 1, "UnityEngine.Shader");
             matSetTex = api.TryGetWithParam0(mat, "SetTexture", 2, "System.String");
             matSetColor = api.TryGetWithParam0(mat, "SetColor", 2, "System.String");
+        }
+        if (auto shd = api.Class("UnityEngine", "Shader")) {
+            shaderPropCount = api.TryGet(shd, "GetPropertyCount", 0);
+            shaderPropName = api.TryGet(shd, "GetPropertyName", 1);
+            shaderPropType = api.TryGet(shd, "GetPropertyType", 1);
         }
         goClass = go;
         tfClass = tf;
@@ -723,6 +733,56 @@ GflAudio::Settings soundSettings;
 GflAudio::PleasureMeter pleasureMeter;
 GflAudio::Engine interactionAudio;
 
+struct FacialExprRuntime {
+    struct BoundShape {
+        Handle renderer;
+        Handle mesh;
+        int index = -1;
+        GflExpr::ShapeChannel channel = GflExpr::ShapeChannel::None;
+        float base = 0.f;
+        float written = 0.f;
+        bool changed = false;
+    };
+    struct BoundBlushMat {
+        Handle material;
+        std::string propName;
+        float base = 0.f;
+        float written = 0.f;
+        bool changed = false;
+    };
+    struct BoundFaceSkinMat {
+        Handle material;
+        struct Color4 { float r, g, b, a; };
+        Color4 baseColor{1.f, 1.f, 1.f, 1.f};
+        Color4 writtenColor{1.f, 1.f, 1.f, 1.f};
+        bool colorChanged = false;
+        bool hasBaseColor = false;
+        bool hasMoisture = false;
+        float baseMoisture = 0.f;
+        float writtenMoisture = 0.f;
+        bool moistureChanged = false;
+    };
+
+    GflExpr::Settings settings;
+    GflExpr::StudioState studio;
+    GflExpr::Weights weights;
+    int boundActorId = 0;
+    bool bound = false;
+    Handle headTf;
+    Handle leftEyeTf;
+    Handle rightEyeTf;
+    Quat leftEyeBaseRot{}, rightEyeBaseRot{};
+    Quat leftEyeWrittenRot{}, rightEyeWrittenRot{};
+    Vec leftEyeBaseScale{1.f, 1.f, 1.f}, rightEyeBaseScale{1.f, 1.f, 1.f};
+    Vec leftEyeWrittenScale{1.f, 1.f, 1.f}, rightEyeWrittenScale{1.f, 1.f, 1.f};
+    bool leftEyeWroteRot = false, rightEyeWroteRot = false;
+    bool leftEyeWroteScale = false, rightEyeWroteScale = false;
+    std::vector<BoundShape> shapes;
+    std::vector<BoundBlushMat> blushMats;
+    std::vector<BoundFaceSkinMat> faceSkinMats;
+    std::string status = "表情系統待命";
+} exprRuntime;
+
 // Freecam state
 GflFreeCamera::View freeCamView;
 GflFreeCamera::RawInputGate freeCamInput;
@@ -824,6 +884,27 @@ void LoadClipsAndPresets() {
                     nlohmann::json sj;
                     in >> sj;
                     soundSettings.Read(sj);
+                } catch (...) {}
+            }
+        }
+        {
+            fs::path ef = GflUserPaths::UserDataDir(home) / L"expression_settings.json";
+            if (fs::is_regular_file(ef)) {
+                try {
+                    std::ifstream in(ef, std::ios::binary);
+                    nlohmann::json ej;
+                    in >> ej;
+                    exprRuntime.settings.Read(ej);
+                } catch (...) {}
+            }
+            fs::path stf = GflUserPaths::UserDataDir(home) / L"expression_studio.json";
+            { auto u8 = stf.u8string(); exprRuntime.studio.savedPath.assign(reinterpret_cast<const char*>(u8.data()), u8.size()); }
+            if (fs::is_regular_file(stf)) {
+                try {
+                    std::ifstream in(stf, std::ios::binary);
+                    nlohmann::json stj;
+                    in >> stj;
+                    exprRuntime.studio.Read(stj);
                 } catch (...) {}
             }
         }
@@ -1312,7 +1393,6 @@ void PumpFreeCamera(float dt) {
     prevEscKey = escDown;
 
     if (!freeCamEnabled) return;
-    if (!focused) { StopFreeCamera("自由相機已關閉：失去焦點"); return; }
 
     Obj tf = freeCamTransform.Get();
     if (!Alive(tf) || !Alive(freeCamCamera.Get()) || !api.Value<bool>(m.active, freeCamCamera.Get())) {
@@ -1328,11 +1408,15 @@ void PumpFreeCamera(float dt) {
 
     PumpFreecamUi();
 
-    freeCamInput.blocked = !panelOpen;
+    const bool acceptInput = focused && !panelOpen;
+    freeCamInput.blocked = acceptInput;
     int dx = freeCamInput.mouseX.exchange(0);
     int dy = freeCamInput.mouseY.exchange(0);
+    if (!focused) {
+        freeCamInput.rmbDown = false;
+    }
 
-    if (!panelOpen) {
+    if (acceptInput) {
         auto key = [](int vk) -> float { return (GetAsyncKeyState(vk) & 0x8000) ? 1.f : 0.f; };
         float boost = (key(VK_LSHIFT) || key(VK_RSHIFT)) ? 2.5f : 1.0f;
         freeCamView.Step(dt, key('D') - key('A'), key('E') - key('Q'), key('W') - key('S'), float(dx), float(dy), boost);
@@ -2332,6 +2416,534 @@ void PumpInteractionAudio(float dt) {
     pleasureMeter.Step(interactionActive, dt, activeSpeed, soundSettings.threshold);
     interactionAudio.UpdateInteractionVoice(audioPlaying, pleasureMeter.InBurst(), penisAttach.target,
                                             penisAttach.insertedDuringPlayback, soundSettings, GetTickCount64());
+}
+
+void SaveExpressionSettings() {
+    try {
+        fs::path dir = GflUserPaths::UserDataDir(home);
+        fs::create_directories(dir);
+        std::ofstream out(dir / L"expression_settings.json", std::ios::binary | std::ios::trunc);
+        out << exprRuntime.settings.Encode().dump(2);
+    } catch (const std::exception& ex) {
+        Log(std::string("SaveExpressionSettings failed: ") + ex.what());
+    }
+}
+
+void SaveExpressionStudio(const fs::path& customPath = {}) {
+    try {
+        fs::path target = customPath;
+        if (target.empty()) {
+            fs::path dir = GflUserPaths::UserDataDir(home);
+            fs::create_directories(dir);
+            target = dir / L"expression_studio.json";
+        } else {
+            fs::create_directories(target.parent_path());
+        }
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        out << exprRuntime.studio.Encode().dump(2);
+        { auto u8 = target.u8string(); exprRuntime.studio.savedPath.assign(reinterpret_cast<const char*>(u8.data()), u8.size()); }
+        for (auto& sl : exprRuntime.studio.slots) sl.modified = false;
+        exprRuntime.status = "已儲存工作台 JSON";
+    } catch (const std::exception& ex) {
+        Log(std::string("SaveExpressionStudio failed: ") + ex.what());
+        exprRuntime.status = "儲存工作台 JSON 失敗";
+    }
+}
+
+void LoadExpressionStudio(const fs::path& customPath = {}) {
+    try {
+        fs::path target = customPath.empty() ? (GflUserPaths::UserDataDir(home) / L"expression_studio.json") : customPath;
+        if (!fs::is_regular_file(target)) {
+            exprRuntime.status = "找不到工作台 JSON，維持目前設定";
+            return;
+        }
+        std::ifstream in(target, std::ios::binary);
+        nlohmann::json stj;
+        in >> stj;
+        exprRuntime.studio.Read(stj);
+        { auto u8 = target.u8string(); exprRuntime.studio.savedPath.assign(reinterpret_cast<const char*>(u8.data()), u8.size()); }
+        for (auto& sl : exprRuntime.studio.slots) sl.modified = false;
+        exprRuntime.status = "已重新載入工作台 JSON";
+    } catch (const std::exception& ex) {
+        Log(std::string("LoadExpressionStudio failed: ") + ex.what());
+        exprRuntime.status = "載入工作台 JSON 失敗";
+    }
+}
+
+void ReleaseExpressionLayer() {
+    auto restoreEye = [](Handle& h, bool& wroteRot, const Quat& baseRot, const Quat& writtenRot,
+                         bool& wroteScale, const Vec& baseScale, const Vec& writtenScale) {
+        Obj tf = h.Get();
+        if (wroteRot) {
+            wroteRot = false;
+            if (Alive(tf)) {
+                Quat cur = api.Value<Quat>(m.localRot, tf);
+                if (Valid(cur) && Same(cur, writtenRot)) {
+                    void* args[]{const_cast<Quat*>(&baseRot)};
+                    api.Call(m.setLocalRot, tf, args);
+                }
+            }
+        }
+        if (wroteScale) {
+            wroteScale = false;
+            if (Alive(tf)) {
+                Vec cur = api.Value<Vec>(m.localScale, tf);
+                if (Finite(cur) && GflAttach::Length(cur - writtenScale) < 1e-3f) {
+                    void* args[]{const_cast<Vec*>(&baseScale)};
+                    api.Call(m.setLocalScale, tf, args);
+                }
+            }
+        }
+    };
+    restoreEye(exprRuntime.leftEyeTf, exprRuntime.leftEyeWroteRot, exprRuntime.leftEyeBaseRot, exprRuntime.leftEyeWrittenRot,
+               exprRuntime.leftEyeWroteScale, exprRuntime.leftEyeBaseScale, exprRuntime.leftEyeWrittenScale);
+    restoreEye(exprRuntime.rightEyeTf, exprRuntime.rightEyeWroteRot, exprRuntime.rightEyeBaseRot, exprRuntime.rightEyeWrittenRot,
+               exprRuntime.rightEyeWroteScale, exprRuntime.rightEyeBaseScale, exprRuntime.rightEyeWrittenScale);
+
+    for (auto& s : exprRuntime.shapes) {
+        if (!s.changed) continue;
+        s.changed = false;
+        Obj ren = s.renderer.Get();
+        Obj mesh = s.mesh.Get();
+        if (!Alive(ren) || !Alive(mesh) || !m.smrSharedMesh || !m.smrGetBlendWeight || !m.smrSetBlendWeight) continue;
+        if (api.Call(m.smrSharedMesh, ren) != mesh) continue;
+        void* ga[]{&s.index};
+        float cur = api.Value<float>(m.smrGetBlendWeight, ren, ga);
+        if (std::isfinite(cur) && std::abs(cur - s.written) < 0.05f) {
+            void* sa[]{&s.index, &s.base};
+            api.Call(m.smrSetBlendWeight, ren, sa);
+        }
+    }
+
+    if (m.matGetFloat && m.matSetFloat && api.il2cpp_string_new) {
+        for (auto& bm : exprRuntime.blushMats) {
+            if (!bm.changed) continue;
+            bm.changed = false;
+            Obj mat = bm.material.Get();
+            if (!Alive(mat)) continue;
+            Obj ps = api.il2cpp_string_new(bm.propName.c_str());
+            if (!ps) continue;
+            void* ga[]{ps};
+            try {
+                float cur = api.Value<float>(m.matGetFloat, mat, ga);
+                if (std::isfinite(cur) && std::abs(cur - bm.written) < 0.02f) {
+                    void* sa[]{ps, &bm.base};
+                    api.Call(m.matSetFloat, mat, sa);
+                }
+            } catch (...) {}
+        }
+        for (auto& fm : exprRuntime.faceSkinMats) {
+            Obj mat = fm.material.Get();
+            if (fm.moistureChanged) {
+                fm.moistureChanged = false;
+                if (Alive(mat)) {
+                    Obj ps = api.il2cpp_string_new("_Moisture");
+                    if (ps) {
+                        void* ga[]{ps};
+                        try {
+                            float cur = api.Value<float>(m.matGetFloat, mat, ga);
+                            if (std::isfinite(cur) && std::abs(cur - fm.writtenMoisture) < 0.02f) {
+                                void* sa[]{ps, &fm.baseMoisture};
+                                api.Call(m.matSetFloat, mat, sa);
+                            }
+                        } catch (...) {}
+                    }
+                }
+            }
+            if (fm.colorChanged) {
+                fm.colorChanged = false;
+                if (Alive(mat) && m.matGetColor && m.matSetColor) {
+                    Obj ps = api.il2cpp_string_new("_BaseColor");
+                    if (ps) {
+                        void* ga[]{ps};
+                        try {
+                            auto cur = api.Value<FacialExprRuntime::BoundFaceSkinMat::Color4>(m.matGetColor, mat, ga);
+                            if (std::abs(cur.r - fm.writtenColor.r) < 0.02f &&
+                                std::abs(cur.g - fm.writtenColor.g) < 0.02f &&
+                                std::abs(cur.b - fm.writtenColor.b) < 0.02f) {
+                                void* sa[]{ps, &fm.baseColor};
+                                api.Call(m.matSetColor, mat, sa);
+                            }
+                        } catch (...) {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+void ResetExpressionBinding() {
+    ReleaseExpressionLayer();
+    exprRuntime.boundActorId = 0;
+    exprRuntime.bound = false;
+    exprRuntime.headTf = Handle();
+    exprRuntime.leftEyeTf = Handle();
+    exprRuntime.rightEyeTf = Handle();
+    exprRuntime.shapes.clear();
+    exprRuntime.blushMats.clear();
+    exprRuntime.faceSkinMats.clear();
+    exprRuntime.status = "表情系統待命";
+}
+
+void BindExpressionTarget(Obj partnerAnim) {
+    ResetExpressionBinding();
+    exprRuntime.boundActorId = selectedActorId;
+    exprRuntime.bound = true;
+    if (!Alive(partnerAnim)) return;
+
+    // 1. Bind Head and 3D Eye Bones (GFL2 dolls: Head_M, Face_Eye_L / Face_Eye_R)
+    Obj head = FindDollBoneForAttach(partnerAnim, {"head_m", "bip001_head", "head"}, 10);
+    Obj leftEye = FindDollBoneForAttach(partnerAnim, {"face_eye_l", "face_base_eye_l", "eye_l", "lefteye", "eye_left"}, 21);
+    Obj rightEye = FindDollBoneForAttach(partnerAnim, {"face_eye_r", "face_base_eye_r", "eye_r", "righteye", "eye_right"}, 22);
+    if (Alive(head)) exprRuntime.headTf = Handle(head);
+    if (Alive(leftEye)) exprRuntime.leftEyeTf = Handle(leftEye);
+    if (Alive(rightEye)) exprRuntime.rightEyeTf = Handle(rightEye);
+
+    std::ostringstream dbg;
+    dbg << "=== GFL2 Face Expression Bind: " << selectedActorName << " (id=" << selectedActorId << ") ===\n";
+    dbg << "Bones: head=" << (Alive(head) ? api.String(api.Call(m.name, head)) : "NONE")
+        << " leftEye=" << (Alive(leftEye) ? api.String(api.Call(m.name, leftEye)) : "NONE")
+        << " rightEye=" << (Alive(rightEye) ? api.String(api.Call(m.name, rightEye)) : "NONE") << "\n";
+
+    // 2. Scan SkinnedMeshRenderers for face BlendShapes & face material blush properties
+    if (m.getCompsInChildren && m.smrType) {
+        bool includeInactive = true;
+        void* args[]{m.smrType, &includeInactive};
+        Obj arr = api.Call(m.getCompsInChildren, partnerAnim, args);
+        if (arr) {
+            size_t n = static_cast<size_t>(*reinterpret_cast<uintptr_t*>(static_cast<char*>(arr) + 24));
+            auto** elems = reinterpret_cast<Obj*>(static_cast<char*>(arr) + 32);
+            std::vector<Obj> seenMats;
+            for (size_t i = 0; i < n && i < 256; ++i) {
+                Obj ren = elems[i];
+                if (!Alive(ren)) continue;
+                std::string renName = api.String(api.Call(m.name, ren));
+                std::string renLow = GflExpr::LowerAscii(renName);
+                bool isFaceRen = renLow.find("face") != std::string::npos ||
+                                 renLow.find("head") != std::string::npos ||
+                                 renLow.find("eye") != std::string::npos ||
+                                 renLow.find("cheek") != std::string::npos;
+
+                // 2a. BlendShapes (bind ALL matching L+R shapes at highest priority tier per channel!)
+                if (m.smrSharedMesh && m.meshBlendCount && m.meshBlendName && m.smrGetBlendWeight && m.smrSetBlendWeight) {
+                    Obj mesh = api.Call(m.smrSharedMesh, ren);
+                    if (Alive(mesh)) {
+                        int count = api.Value<int>(m.meshBlendCount, mesh);
+                        if (count > 0 && count <= 512) {
+                            dbg << "SMR BlendShapes [" << renName << "] count=" << count << ":\n";
+                            std::array<int, 24> bestPri{};
+                            std::vector<std::tuple<int, GflExpr::ShapeChannel, int>> candidates;
+                            for (int j = 0; j < count; ++j) {
+                                void* ia[]{&j};
+                                std::string bname = api.String(api.Call(m.meshBlendName, mesh, ia));
+                                auto match = GflExpr::ClassifyBlendShape(bname);
+                                dbg << "  [" << j << "] " << bname;
+                                if (match.channel != GflExpr::ShapeChannel::None) {
+                                    dbg << " -> ch=" << static_cast<int>(match.channel) << " pri=" << match.priority;
+                                    size_t ci = static_cast<size_t>(match.channel);
+                                    if (ci < bestPri.size()) {
+                                        if (match.priority > bestPri[ci]) bestPri[ci] = match.priority;
+                                        candidates.emplace_back(j, match.channel, match.priority);
+                                    }
+                                }
+                                dbg << "\n";
+                            }
+                            for (const auto& [idx, ch, pri] : candidates) {
+                                size_t ci = static_cast<size_t>(ch);
+                                if (ci < bestPri.size() && pri == bestPri[ci]) {
+                                    FacialExprRuntime::BoundShape bs{};
+                                    bs.renderer = Handle(ren);
+                                    bs.mesh = Handle(mesh);
+                                    bs.index = idx;
+                                    bs.channel = ch;
+                                    exprRuntime.shapes.push_back(std::move(bs));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2b. Face material blush shader properties
+                if (isFaceRen && m.matHasProp && m.matGetFloat && m.matSetFloat && api.il2cpp_string_new) {
+                    std::vector<Obj> mats;
+                    if (m.renSharedMats) {
+                        Obj marr = api.Call(m.renSharedMats, ren);
+                        if (marr) {
+                            size_t mn = static_cast<size_t>(*reinterpret_cast<uintptr_t*>(static_cast<char*>(marr) + 24));
+                            auto** mp = reinterpret_cast<Obj*>(static_cast<char*>(marr) + 32);
+                            for (size_t mi = 0; mi < mn && mi < 16; ++mi) {
+                                if (Alive(mp[mi])) mats.push_back(mp[mi]);
+                            }
+                        }
+                    }
+                    if (mats.empty() && m.rendererSharedMat) {
+                        Obj mat = api.Call(m.rendererSharedMat, ren);
+                        if (Alive(mat)) mats.push_back(mat);
+                    }
+                    for (Obj mat : mats) {
+                        if (std::find(seenMats.begin(), seenMats.end(), mat) != seenMats.end()) continue;
+                        seenMats.push_back(mat);
+                        std::string matName = api.String(api.Call(m.name, mat));
+                        std::string shdName;
+                        Obj shd = m.matShader ? api.Call(m.matShader, mat) : nullptr;
+                        if (Alive(shd)) shdName = api.String(api.Call(m.name, shd));
+                        dbg << "FaceMat [" << renName << "] mat=" << matName << " shader=" << shdName << ":\n";
+
+                        std::vector<std::string> matchedProps;
+                        // Method A: Enumerate all Unity Shader properties (Unity 2019.3+)
+                        if (Alive(shd) && m.shaderPropCount && m.shaderPropName && m.shaderPropType) {
+                            try {
+                                int pc = api.Value<int>(m.shaderPropCount, shd);
+                                for (int pi = 0; pi < pc && pi < 512; ++pi) {
+                                    void* pa[]{&pi};
+                                    std::string pn = api.String(api.Call(m.shaderPropName, shd, pa));
+                                    int pt = api.Value<int>(m.shaderPropType, shd, pa);
+                                    int pri = GflExpr::ClassifyBlushShaderProperty(pn, pt);
+                                    if (pt == 2 || pt == 3) {
+                                        Obj ps = api.il2cpp_string_new(pn.c_str());
+                                        float fv = 0.f;
+                                        if (ps) {
+                                            void* ga[]{ps};
+                                            try { fv = api.Value<float>(m.matGetFloat, mat, ga); } catch (...) {}
+                                        }
+                                        dbg << "  prop[" << pi << "] " << pn << " type=" << pt << " val=" << fv;
+                                        if (pri > 0) {
+                                            dbg << " [BLUSH pri=" << pri << "]";
+                                            matchedProps.push_back(pn);
+                                        }
+                                        dbg << "\n";
+                                    } else {
+                                        dbg << "  prop[" << pi << "] " << pn << " type=" << pt << "\n";
+                                    }
+                                }
+                            } catch (...) {}
+                        }
+                        // Method B: Fallback probe of common anime/Unity blush float names
+                        if (matchedProps.empty()) {
+                            for (const char* pn : {
+                                     "_Blush", "_BlushIntensity", "_BlushAlpha", "_BlushWeight", "_BlushStrength",
+                                     "_CheekBlush", "_FaceBlush", "_EmotionBlend", "_ShyIntensity", "_ShyAlpha",
+                                     "_Flush", "_CheekRed", "_Redness", "_FaceRed", "_BlushValue", "_BlushFactor",
+                                     "_BlushScale", "_CheekAlpha", "_BlushBlend"}) {
+                                Obj ps = api.il2cpp_string_new(pn);
+                                if (!ps) continue;
+                                void* pa[]{ps};
+                                try {
+                                    if (api.Value<bool>(m.matHasProp, mat, pa)) {
+                                        float fv = api.Value<float>(m.matGetFloat, mat, pa);
+                                        dbg << "  probed " << pn << "=" << fv << " [BLUSH]\n";
+                                        matchedProps.emplace_back(pn);
+                                    }
+                                } catch (...) {}
+                            }
+                        }
+                        for (const auto& pn : matchedProps) {
+                            FacialExprRuntime::BoundBlushMat bm{};
+                            bm.material = Handle(mat);
+                            bm.propName = pn;
+                            exprRuntime.blushMats.push_back(std::move(bm));
+                        }
+                        // Bind GFL2 face skin material (faceuber only, excluding eyelash/eye) for _Moisture & _BaseColor blush tint
+                        std::string matLow = GflExpr::LowerAscii(matName);
+                        if (matLow.find("face") != std::string::npos && matLow.find("eyelash") == std::string::npos &&
+                            matLow.find("eye") == std::string::npos) {
+                            FacialExprRuntime::BoundFaceSkinMat fm{};
+                            fm.material = Handle(mat);
+                            if (Obj psM = api.il2cpp_string_new("_Moisture")) {
+                                void* pa[]{psM};
+                                try { fm.hasMoisture = api.Value<bool>(m.matHasProp, mat, pa); } catch (...) {}
+                            }
+                            if (Obj psC = api.il2cpp_string_new("_BaseColor")) {
+                                void* pa[]{psC};
+                                try { fm.hasBaseColor = api.Value<bool>(m.matHasProp, mat, pa); } catch (...) {}
+                            }
+                            if (fm.hasMoisture || fm.hasBaseColor) {
+                                exprRuntime.faceSkinMats.push_back(std::move(fm));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    WriteFile(L"face_expression_debug.txt", dbg.str());
+
+    int eyeCount = (Alive(exprRuntime.leftEyeTf.Get()) ? 1 : 0) + (Alive(exprRuntime.rightEyeTf.Get()) ? 1 : 0);
+    int blushShapeCount = 0;
+    for (const auto& s : exprRuntime.shapes) {
+        if (s.channel == GflExpr::ShapeChannel::Blush) ++blushShapeCount;
+    }
+    int blushTotal = static_cast<int>(exprRuntime.blushMats.size()) + blushShapeCount +
+                     static_cast<int>(exprRuntime.faceSkinMats.size());
+    exprRuntime.status = "已綁定 · 眼骨 " + std::to_string(eyeCount) +
+                         " · 臉部形變 " + std::to_string(exprRuntime.shapes.size()) +
+                         " · 臉部材質 " + std::to_string(blushTotal);
+}
+
+void PumpFacialExpression(float dt) {
+    const bool mouthYielded = penisAttach.lips.opening >= 0.002f;
+    exprRuntime.weights = GflExpr::Step(
+        exprRuntime.weights, exprRuntime.settings, mouthYielded,
+        pleasureMeter.pleasure, pleasureMeter.InBurst(), dt, &exprRuntime.studio);
+
+    if (!exprRuntime.weights.AnyActive() && !exprRuntime.settings.gazeHold) return;
+
+    Obj partnerAnim = FindSelectedAnimator();
+    if (!Alive(partnerAnim)) return;
+    if (scannedBones.empty()) ScanBonesForSelected();
+    if (!exprRuntime.bound || exprRuntime.boundActorId != selectedActorId) {
+        BindExpressionTarget(partnerAnim);
+    }
+
+    const auto& w = exprRuntime.weights;
+
+    // 1. Apply 3D Eye Bones (Gaze roll-up, cross-eye, dazed down, tremor, pupil shrink)
+    auto applyEye = [&](Handle& h, bool leftEye, bool& wroteRot, Quat& baseRot, Quat& writtenRot,
+                        bool& wroteScale, Vec& baseScale, Vec& writtenScale) {
+        Obj tf = h.Get();
+        if (!Alive(tf)) return;
+        Quat curRot = api.Value<Quat>(m.localRot, tf);
+        if (Valid(curRot) && (w.gazeUp > 0.001f || std::abs(w.gazeCross) > 0.001f || w.gazeDown > 0.001f ||
+                              w.tremor > 0.001f || exprRuntime.settings.gazeHold)) {
+            baseRot = curRot;
+            Quat delta = GflExpr::EyeGazeDeltaQuat(
+                {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, leftEye,
+                w.gazeUp, w.gazeCross, w.gazeDown, w.tremor, w.clock,
+                exprRuntime.studio.globalRollUpDeg,
+                exprRuntime.studio.globalCrossDeg,
+                exprRuntime.studio.globalDownDeg);
+            Quat target = exprRuntime.settings.gazeHold
+                ? delta
+                : Unit(baseRot * delta);
+            if (Valid(target)) {
+                void* args[]{&target};
+                api.Call(m.setLocalRot, tf, args);
+                writtenRot = target;
+                wroteRot = true;
+            }
+        }
+        if (w.shrink > 0.001f) {
+            Vec curScale = api.Value<Vec>(m.localScale, tf);
+            if (Finite(curScale)) {
+                baseScale = curScale;
+                float sf = GflExpr::PupilShrinkScale(w.shrink);
+                Vec target{curScale.x * sf, curScale.y * sf, curScale.z * sf};
+                void* args[]{&target};
+                api.Call(m.setLocalScale, tf, args);
+                writtenScale = target;
+                wroteScale = true;
+            }
+        }
+    };
+    applyEye(exprRuntime.leftEyeTf, true, exprRuntime.leftEyeWroteRot, exprRuntime.leftEyeBaseRot, exprRuntime.leftEyeWrittenRot,
+             exprRuntime.leftEyeWroteScale, exprRuntime.leftEyeBaseScale, exprRuntime.leftEyeWrittenScale);
+    applyEye(exprRuntime.rightEyeTf, false, exprRuntime.rightEyeWroteRot, exprRuntime.rightEyeBaseRot, exprRuntime.rightEyeWrittenRot,
+             exprRuntime.rightEyeWroteScale, exprRuntime.rightEyeBaseScale, exprRuntime.rightEyeWrittenScale);
+
+    // 2. Apply BlendShapes (all 24 GFL2 face shapes + breathing wave)
+    if (m.smrSharedMesh && m.smrGetBlendWeight && m.smrSetBlendWeight) {
+        auto channelWeight = [&](GflExpr::ShapeChannel ch) -> float {
+            using C = GflExpr::ShapeChannel;
+            switch (ch) {
+            case C::MouthA: return GflExpr::BreathingMouthWeight(w.morph.mouthA, w.climax, w.clock, w.breathAmp);
+            case C::MouthI: return w.morph.mouthI;
+            case C::MouthU: return GflExpr::BreathingMouthWeight(w.morph.mouthU, w.climax, w.clock, w.breathAmp);
+            case C::MouthE: return w.morph.mouthE;
+            case C::MouthO: return GflExpr::BreathingMouthWeight(w.morph.mouthO, w.climax, w.clock, w.breathAmp);
+            case C::MouthUp: return w.morph.mouthUp;
+            case C::MouthDown: return w.morph.mouthDown;
+            case C::EyeClose: return std::max(w.upperLid, w.morph.eyeClose);
+            case C::EyeCloseDown: return w.morph.eyeCloseDown;
+            case C::EyeSmile: return w.morph.eyeSmile;
+            case C::EyeAttack: return w.morph.eyeAttack;
+            case C::EyeSurprise: return w.morph.eyeSurprise;
+            case C::BrowAngry: return std::max(w.browFurrow, w.morph.browAngry);
+            case C::BrowSad: return std::max(w.brows, w.morph.browSad);
+            case C::BrowUp: return w.morph.browUp;
+            case C::BrowDown: return w.morph.browDown;
+            case C::Tongue: return w.tongue;
+            case C::Blush: return w.blush;
+            default: return 0.f;
+            }
+        };
+        for (auto& s : exprRuntime.shapes) {
+            float weight01 = std::clamp(channelWeight(s.channel), 0.f, 1.f);
+            if (weight01 <= 0.001f) continue;
+            Obj ren = s.renderer.Get();
+            Obj mesh = s.mesh.Get();
+            if (!Alive(ren) || !Alive(mesh) || api.Call(m.smrSharedMesh, ren) != mesh) continue;
+            void* ga[]{&s.index};
+            float base = api.Value<float>(m.smrGetBlendWeight, ren, ga);
+            if (!std::isfinite(base)) base = 0.f;
+            float target = std::clamp(std::max(base, weight01 * 100.f), 0.f, 100.f);
+            s.base = base;
+            s.written = target;
+            void* sa[]{&s.index, &target};
+            api.Call(m.smrSetBlendWeight, ren, sa);
+            s.changed = true;
+        }
+    }
+
+    // 3. Apply Face Material Blush & Moisture (_Moisture + rosy _BaseColor tint on faceuber)
+    if (m.matGetFloat && m.matSetFloat && api.il2cpp_string_new) {
+        if (w.blush > 0.001f) {
+            for (auto& bm : exprRuntime.blushMats) {
+                Obj mat = bm.material.Get();
+                if (!Alive(mat)) continue;
+                Obj ps = api.il2cpp_string_new(bm.propName.c_str());
+                if (!ps) continue;
+                void* ga[]{ps};
+                try {
+                    float base = api.Value<float>(m.matGetFloat, mat, ga);
+                    if (!std::isfinite(base)) base = 0.f;
+                    float target = std::clamp(std::max(base, w.blush), 0.f, 1.f);
+                    bm.base = base;
+                    bm.written = target;
+                    void* sa[]{ps, &target};
+                    api.Call(m.matSetFloat, mat, sa);
+                    bm.changed = true;
+                } catch (...) {}
+            }
+        }
+        for (auto& fm : exprRuntime.faceSkinMats) {
+            Obj mat = fm.material.Get();
+            if (!Alive(mat)) continue;
+            if (fm.hasMoisture && w.moisture > 0.001f) {
+                if (Obj ps = api.il2cpp_string_new("_Moisture")) {
+                    void* ga[]{ps};
+                    try {
+                        float base = api.Value<float>(m.matGetFloat, mat, ga);
+                        if (!std::isfinite(base)) base = 0.f;
+                        float target = std::clamp(std::max(base, w.moisture), 0.f, 1.f);
+                        fm.baseMoisture = base;
+                        fm.writtenMoisture = target;
+                        void* sa[]{ps, &target};
+                        api.Call(m.matSetFloat, mat, sa);
+                        fm.moistureChanged = true;
+                    } catch (...) {}
+                }
+            }
+            if (fm.hasBaseColor && exprRuntime.blushMats.empty() && w.blush > 0.001f && m.matGetColor && m.matSetColor) {
+                if (Obj ps = api.il2cpp_string_new("_BaseColor")) {
+                    void* ga[]{ps};
+                    try {
+                        auto base = api.Value<FacialExprRuntime::BoundFaceSkinMat::Color4>(m.matGetColor, mat, ga);
+                        if (std::isfinite(base.r) && std::isfinite(base.g) && std::isfinite(base.b)) {
+                            auto target = base;
+                            target.g = std::clamp(base.g * (1.f - 0.14f * w.blush), 0.f, 1.f);
+                            target.b = std::clamp(base.b * (1.f - 0.16f * w.blush), 0.f, 1.f);
+                            fm.baseColor = base;
+                            fm.writtenColor = target;
+                            void* sa[]{ps, &target};
+                            api.Call(m.matSetColor, mat, sa);
+                            fm.colorChanged = true;
+                        }
+                    } catch (...) {}
+                }
+            }
+        }
+    }
 }
 
 void AcquirePlayAnchor(bool forceCameraFront = false);
@@ -5926,6 +6538,99 @@ void ProcessCommand(const GflPanel::Command& cmd) {
         soundSettings.threshold = std::clamp(cmd.value, 0.5f, 2.0f);
         SaveSoundSettings();
         break;
+    case A::ExprAutoLink:
+        exprRuntime.settings.autoLink = !exprRuntime.settings.autoLink;
+        SaveExpressionSettings();
+        break;
+    case A::ExprReset:
+        exprRuntime.settings = {};
+        exprRuntime.weights = {};
+        ReleaseExpressionLayer();
+        SaveExpressionSettings();
+        break;
+    case A::ExprClimaxPreset:
+        exprRuntime.settings.climaxPreset = std::clamp(cmd.index, 0, 3);
+        SaveExpressionSettings();
+        break;
+    case A::ExprPresetStage:
+        exprRuntime.settings.presetStage = std::clamp(cmd.index, 1, 3);
+        SaveExpressionSettings();
+        break;
+    case A::ExprGaze:
+        exprRuntime.settings.gazeMode = std::clamp(cmd.index, 0, 4);
+        SaveExpressionSettings();
+        break;
+    case A::ExprPupilShrink:
+        exprRuntime.settings.pupilShrink = !exprRuntime.settings.pupilShrink;
+        SaveExpressionSettings();
+        break;
+    case A::ExprGazeHold:
+        exprRuntime.settings.gazeHold = !exprRuntime.settings.gazeHold;
+        SaveExpressionSettings();
+        break;
+    case A::ExprTremor:
+        exprRuntime.settings.tremorMode = std::clamp(cmd.index, 0, 2);
+        SaveExpressionSettings();
+        break;
+    case A::ExprBrows:
+        exprRuntime.settings.browsMode = std::clamp(cmd.index, 0, 2);
+        SaveExpressionSettings();
+        break;
+    case A::ExprMouth:
+        exprRuntime.settings.mouthMode = std::clamp(cmd.index, 0, 2);
+        SaveExpressionSettings();
+        break;
+    case A::ExprTongue:
+        exprRuntime.settings.tongueMode = std::clamp(cmd.index, 0, 2);
+        SaveExpressionSettings();
+        break;
+    case A::ExprBlush:
+        exprRuntime.settings.blushMode = std::clamp(cmd.index, 0, 2);
+        SaveExpressionSettings();
+        break;
+    case A::ExprStudioTogglePreview:
+        exprRuntime.studio.previewEnabled = !exprRuntime.studio.previewEnabled;
+        if (!exprRuntime.studio.previewEnabled) {
+            exprRuntime.weights = {};
+            ReleaseExpressionLayer();
+        }
+        break;
+    case A::ExprStudioSave:
+        SaveExpressionStudio();
+        break;
+    case A::ExprStudioExport:
+        if (!cmd.text.empty()) {
+            std::u8string u8(reinterpret_cast<const char8_t*>(cmd.text.data()), cmd.text.size());
+            SaveExpressionStudio(fs::path(u8));
+        } else {
+            SaveExpressionStudio();
+        }
+        break;
+    case A::ExprStudioReload:
+        LoadExpressionStudio();
+        break;
+    case A::ExprStudioSlot:
+        exprRuntime.studio.activeSlot = std::clamp(cmd.index, 0, GflExpr::StudioSlotCount - 1);
+        break;
+    case A::ExprStudioCopySlot: {
+        int idx = std::clamp(exprRuntime.studio.activeSlot, 0, GflExpr::StudioSlotCount - 1);
+        exprRuntime.studio.clipboard = exprRuntime.studio.slots[static_cast<size_t>(idx)];
+        exprRuntime.studio.hasClipboard = true;
+        break;
+    }
+    case A::ExprStudioPasteSlot:
+        if (exprRuntime.studio.hasClipboard) {
+            int idx = std::clamp(exprRuntime.studio.activeSlot, 0, GflExpr::StudioSlotCount - 1);
+            exprRuntime.studio.slots[static_cast<size_t>(idx)] = exprRuntime.studio.clipboard;
+            exprRuntime.studio.slots[static_cast<size_t>(idx)].modified = true;
+        }
+        break;
+    case A::ExprStudioResetSlot:
+        exprRuntime.studio.ResetSlot(exprRuntime.studio.activeSlot);
+        break;
+    case A::ExprStudioTune:
+        exprRuntime.studio.TuneField(static_cast<GflExpr::StudioField>(cmd.index), cmd.value);
+        break;
     case A::UiLangSet:
         uiLang = (cmd.index >= 0 && cmd.index <= 2) ? cmd.index : 0;
         GflUserPaths::SaveUiLang(home, uiLang);
@@ -6042,6 +6747,30 @@ void PublishSnapshot() {
     s.pleasureProgress = pleasureMeter.pleasure;
     s.pleasureInBurst = pleasureMeter.InBurst();
 
+    s.exprAutoLink = exprRuntime.settings.autoLink;
+    s.exprClimaxPreset = exprRuntime.settings.climaxPreset;
+    s.exprPresetStage = exprRuntime.settings.presetStage;
+    s.exprGaze = exprRuntime.settings.gazeMode;
+    s.exprPupilShrink = exprRuntime.settings.pupilShrink;
+    s.exprGazeHold = exprRuntime.settings.gazeHold;
+    s.exprTremor = exprRuntime.settings.tremorMode;
+    s.exprBrows = exprRuntime.settings.browsMode;
+    s.exprMouth = exprRuntime.settings.mouthMode;
+    s.exprTongue = exprRuntime.settings.tongueMode;
+    s.exprBlush = exprRuntime.settings.blushMode;
+    s.exprActiveStage = GflExpr::ActiveAutoStage(exprRuntime.settings, exprRuntime.weights);
+    s.exprEyeBones = (Alive(exprRuntime.leftEyeTf.Get()) ? 1 : 0) + (Alive(exprRuntime.rightEyeTf.Get()) ? 1 : 0);
+    s.exprMorphCount = static_cast<int>(exprRuntime.shapes.size());
+    {
+        int bc = static_cast<int>(exprRuntime.blushMats.size()) + static_cast<int>(exprRuntime.faceSkinMats.size());
+        for (const auto& sh : exprRuntime.shapes) {
+            if (sh.channel == GflExpr::ShapeChannel::Blush) ++bc;
+        }
+        s.exprBlushChannels = bc;
+    }
+    s.exprStatus = exprRuntime.status;
+    s.exprStudio = exprRuntime.studio;
+
     std::lock_guard<std::mutex> lock(uiMutex);
     uiSnapshot = std::move(s);
 }
@@ -6079,10 +6808,12 @@ void Tick() {
         PumpSpawnCheck();
         PumpNumpadHotkeys();
         ReleaseMouthFaceLayer();
+        ReleaseExpressionLayer();
         ApplyPoseAndBones(dt);
         ApplyMasterPose(dt);
         PumpPenisAttachment(dt);
         PumpInteractionAudio(dt);
+        PumpFacialExpression(dt);
         PumpFreeCamera(dt);
         PublishSnapshot();
 
@@ -6094,7 +6825,7 @@ void Tick() {
             lastStatusWrite = now;
         }
     } catch (const std::exception& ex) {
-        try { interactionAudio.StopAll(); ReleaseMouthFaceLayer(); ReleaseBoneWrites(); StopFreeCamera(); } catch (...) {}
+        try { interactionAudio.StopAll(); ReleaseExpressionLayer(); ReleaseMouthFaceLayer(); ReleaseBoneWrites(); StopFreeCamera(); } catch (...) {}
         faulted = true;
         Log(ex.what());
         WriteFile(L"status.ini", std::string("state=error\nmessage=") + ex.what() +
